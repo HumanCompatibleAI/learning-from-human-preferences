@@ -1,7 +1,10 @@
+import os
+# Must be set before importing TensorFlow to use tf-keras instead of Keras 3
+os.environ.setdefault('TF_USE_LEGACY_KERAS', '1')
+
 import multiprocessing as mp
 from gymnasium import Wrapper, Env
 import numpy as np
-import os
 import time
 import os.path as osp
 import queue
@@ -555,10 +558,22 @@ class HumanPreferencesEnvWrapper(Wrapper):
         if self.pref_interface_proc is not None:
             self.pref_interface_proc.join()
 
-        self.logger.debug("Closing seg pipe")
+        self.logger.debug("Draining and closing seg pipe")
+        # Drain the queue before closing to prevent join_thread() from hanging
+        try:
+            while True:
+                self.seg_pipe.get_nowait()
+        except queue.Empty:
+            pass
         self.seg_pipe.close()
         self.seg_pipe.join_thread()
-        self.logger.debug("Closing pref pipe")
+        
+        self.logger.debug("Draining and closing pref pipe")
+        try:
+            while True:
+                self.pref_pipe.get_nowait()
+        except queue.Empty:
+            pass
         self.pref_pipe.close()
         self.pref_pipe.join_thread()
 

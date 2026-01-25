@@ -81,8 +81,8 @@ class PrefDB:
         self.maxlen = maxlen
 
     def append(self, s1, s2, pref):
-        k1 = hash(np.array(s1).tostring())
-        k2 = hash(np.array(s2).tostring())
+        k1 = hash(np.array(s1).tobytes())
+        k2 = hash(np.array(s2).tobytes())
 
         for k, s in zip([k1, k2], [s1, s2]):
             if k not in self.segments.keys():

@@ -1,3 +1,7 @@
+import os
+# Set environment variable before importing TensorFlow
+os.environ['TF_USE_LEGACY_KERAS'] = '1'
+
 import warnings
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 warnings.filterwarnings("ignore", category=UserWarning)
@@ -12,6 +16,7 @@ from drlhp import HumanPreferencesEnvWrapper
 import logging
 import time
 import tensorflow.compat.v1 as tf
+tf.disable_eager_execution()  # Required for v1 API compatibility
 from random import randint
 
 # Create dummy environment

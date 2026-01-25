@@ -3,7 +3,7 @@ Core network which predicts rewards from frames,
 for gym-moving-dot and Atari games.
 """
 
-import tensorflow as tf
+import tensorflow.compat.v1 as tf
 
 from drlhp.nn_layers import dense_layer, conv_layer
 
@@ -54,11 +54,11 @@ def net_cnn(s, batchnorm, dropout, training, reuse):
     # size 64 and then a scalar output. All convolutional layers use batch norm
     # and dropout with α = 0.5 to prevent predictor overfitting"
     x = conv_layer(x, 16, 7, 3, batchnorm, training, "c1", reuse, 'relu')
-    x = tf.layers.dropout(x, dropout, training=training)
+    x = tf.compat.v1.layers.dropout(x, dropout, training=training)
     x = conv_layer(x, 16, 5, 2, batchnorm, training, "c2", reuse, 'relu')
-    x = tf.layers.dropout(x, dropout, training=training)
+    x = tf.compat.v1.layers.dropout(x, dropout, training=training)
     x = conv_layer(x, 16, 3, 1, batchnorm, training, "c3", reuse, 'relu')
-    x = tf.layers.dropout(x, dropout, training=training)
+    x = tf.compat.v1.layers.dropout(x, dropout, training=training)
     x = conv_layer(x, 16, 3, 1, batchnorm, training, "c4", reuse, 'relu')
 
     w, h, c = x.get_shape()[1:]

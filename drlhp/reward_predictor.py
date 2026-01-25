@@ -1,5 +1,11 @@
+import os
+# Must be set before importing TensorFlow to use tf-keras instead of Keras 3
+os.environ.setdefault('TF_USE_LEGACY_KERAS', '1')
+
 import tensorflow.compat.v1 as tf
 tf.logging.set_verbosity(tf.logging.ERROR)
+# Disable eager execution to use v1 API
+tf.disable_eager_execution()
 
 import os.path as osp
 import time

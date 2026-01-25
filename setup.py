@@ -21,6 +21,7 @@ setup(
          "matplotlib",
          "gymnasium[atari]",
          "tensorflow",
+         "tf-keras>=2.15,<3",  # Required for tf.compat.v1.layers compatibility
          "opencv-python",
          "pyglet",
      ],
