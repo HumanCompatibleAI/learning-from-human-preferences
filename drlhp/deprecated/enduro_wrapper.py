@@ -5,7 +5,7 @@ signals 'done' once weather begins to change (so that the observations don't
 change so much and therefore the reward predictor can learn more easily).
 """
 
-from gym import Wrapper
+from gymnasium import Wrapper
 
 
 class EnduroWrapper(Wrapper):

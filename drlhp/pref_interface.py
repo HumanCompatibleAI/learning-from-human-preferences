@@ -10,7 +10,8 @@ import multiprocessing as mp
 from random import shuffle
 import sys
 from select import select
-import easy_tf_log
+
+from drlhp import tf_log as easy_tf_log
 import numpy as np
 from drlhp.utils import VideoRenderer
 import logging

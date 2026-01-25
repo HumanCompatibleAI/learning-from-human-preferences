@@ -8,7 +8,7 @@ import time
 from multiprocessing import Process, Queue
 
 import cloudpickle
-import easy_tf_log
+from drlhp import tf_log as easy_tf_log
 from drlhp.deprecated.a2c import logger, learn
 from drlhp.deprecated.a2c import CnnPolicy, MlpPolicy
 from drlhp.deprecated.params import parse_args, PREFS_VAL_FRACTION

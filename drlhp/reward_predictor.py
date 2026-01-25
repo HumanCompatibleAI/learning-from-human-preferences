@@ -4,7 +4,7 @@ tf.logging.set_verbosity(tf.logging.ERROR)
 import os.path as osp
 import time
 
-import easy_tf_log
+from drlhp import tf_log as easy_tf_log
 import numpy as np
 from numpy.testing import assert_equal
 

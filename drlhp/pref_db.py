@@ -1,4 +1,4 @@
-import collections
+import collections.abc
 import copy
 import gzip
 import pickle
@@ -8,7 +8,7 @@ import zlib
 import logging
 from threading import Lock, Thread
 
-import easy_tf_log
+from drlhp import tf_log as easy_tf_log
 import numpy as np
 
 
@@ -34,13 +34,13 @@ class Segment:
         else:
             # This looks expensive, but don't worry -
             # it only takes about 0.5 ms.
-            self.hash = hash(np.array(self.frames).tostring())
+            self.hash = hash(np.array(self.frames).tobytes())
 
     def __len__(self):
         return len(self.frames)
 
 
-class CompressedDict(collections.MutableMapping):
+class CompressedDict(collections.abc.MutableMapping):
 
     def __init__(self):
         self.store = dict()

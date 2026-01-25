@@ -1,5 +1,5 @@
 import multiprocessing as mp
-from gym import Wrapper, Env
+from gymnasium import Wrapper, Env
 import numpy as np
 import os
 import time
@@ -507,7 +507,10 @@ class HumanPreferencesEnvWrapper(Wrapper):
                 self.logger.info("Loading pretrained model for env reward")
             self._load_reward_predictor(model_load_dir)
             self.using_reward_from_predictor = True
-        obs, reward, done, info = self.env.step(action)
+        
+        # Gymnasium returns (obs, reward, terminated, truncated, info)
+        obs, reward, terminated, truncated, info = self.env.step(action)
+        done = terminated or truncated
 
         if self.collecting_segments:
             self._update_episode_segment(obs, reward, done)
@@ -517,9 +520,9 @@ class HumanPreferencesEnvWrapper(Wrapper):
             # underlying reward (meant for evaluation purposes)
             predicted_reward = self.reward_predictor.reward(np.array([np.array(obs)]))[0]
             self.last_true_reward = reward
-            return obs, predicted_reward, done, info
+            return obs, predicted_reward, terminated, truncated, info
         else:
-            return obs, reward, done, info
+            return obs, reward, terminated, truncated, info
 
     def switch_to_true_reward(self):
         if not self.using_reward_from_predictor:

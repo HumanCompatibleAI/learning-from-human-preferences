@@ -4,13 +4,14 @@ warnings.filterwarnings("ignore", category=UserWarning)
 
 
 import pytest
-import gym
-from stable_baselines.common.atari_wrappers import FrameStack
+import gymnasium as gym
+import numpy as np
+#from stable_baselines.common.atari_wrappers import FrameStack
 from drlhp.reward_predictor_core_network import net_cnn
 from drlhp import HumanPreferencesEnvWrapper
 import logging
 import time
-import tensorflow as tf
+import tensorflow.compat.v1 as tf
 from random import randint
 
 # Create dummy environment
@@ -28,16 +29,20 @@ class DummyEnv(gym.Env):
     def step(self, action):
         if isinstance(self.action_space, gym.spaces.Dict):
             assert isinstance(action, dict)
-        return self.observation_space.sample(), randint(0, 10), None, None
+        # Gymnasium expects (obs, reward, terminated, truncated, info)
+        return self.observation_space.sample(), randint(0, 10), False, False, {}
 
-    def reset(self):
-        return self.observation_space.sample()
+    def reset(self, seed=None, options=None):
+        # Gymnasium expects (obs, info)
+        if seed is not None:
+            np.random.seed(seed)
+        return self.observation_space.sample(), {}
 
 
 @pytest.fixture
 def dummy_pixel_env():
     env = DummyEnv(observation_space=gym.spaces.Box(shape=(64, 64, 3), low=0, high=255), action_space=gym.spaces.Discrete(25))
-    env = FrameStack(env, n_frames=4)
+    # env = FrameStack(env, n_frames=4)
     return env
 
 
@@ -116,4 +121,3 @@ def test_reward_training(dummy_pixel_env):
     assert drlhp_env.using_reward_from_predictor
     drlhp_env.close()
     time.sleep(3)
-

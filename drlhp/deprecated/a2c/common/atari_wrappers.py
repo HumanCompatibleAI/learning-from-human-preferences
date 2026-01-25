@@ -1,8 +1,8 @@
 import numpy as np
 from collections import deque
 from PIL import Image
-import gym
-from gym import spaces
+import gymnasium as gym
+from gymnasium import spaces
 
 
 class NoopResetEnv(gym.Wrapper):
