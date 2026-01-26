@@ -75,7 +75,7 @@ def test_segment_creation(dummy_pixel_env):
 def test_automatic_preference_collection(dummy_pixel_env):
     # Test that we can collect preference and that they're successfully added to the PrefDB
 
-    tf.reset_default_graph()
+    tf.compat.v1.reset_default_graph()
 
     drlhp_env = HumanPreferencesEnvWrapper(dummy_pixel_env,
                                            reward_predictor_network=net_cnn,
@@ -88,10 +88,10 @@ def test_automatic_preference_collection(dummy_pixel_env):
                                            pref_interface_log_level=logging.DEBUG)
 
     drlhp_env.reset()
-    time.sleep(5)
+    time.sleep(8)
     for i in range(100):
         _ = drlhp_env.step(drlhp_env.action_space.sample())
-    time.sleep(5)
+    time.sleep(15)
     assert drlhp_env.pref_db_size.value > 1
     print(f"Size of pref DB: {drlhp_env.pref_db_size.value}")
     drlhp_env.close()
@@ -101,7 +101,7 @@ def test_automatic_preference_collection(dummy_pixel_env):
 def test_reward_training(dummy_pixel_env):
     # Test that we can take at least 5 training steps of the reward predictor, and successfully switch to
     # using that for our reward once that many steps are taken
-    tf.reset_default_graph()
+    tf.compat.v1.reset_default_graph()
     drlhp_env = HumanPreferencesEnvWrapper(dummy_pixel_env,
                                            reward_predictor_network=net_cnn,
                                            segment_length=5,
@@ -117,12 +117,13 @@ def test_reward_training(dummy_pixel_env):
                                            log_dir="testing_logs")
 
     drlhp_env.reset()
-    time.sleep(5)
-    for i in range(100):
+    time.sleep(8)
+    for i in range(150):
         _ = drlhp_env.step(drlhp_env.action_space.sample())
-    time.sleep(10)
+    time.sleep(20)
     _ = drlhp_env.step(drlhp_env.action_space.sample())
     print(f"Training steps taken: {drlhp_env.reward_training_steps.value}")
+    print(f"Pref DB size: {drlhp_env.pref_db_size.value}")
     assert drlhp_env.using_reward_from_predictor
     drlhp_env.close()
     time.sleep(3)
