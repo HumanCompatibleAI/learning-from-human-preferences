@@ -1,6 +1,4 @@
 import os
-# Set environment variable before importing TensorFlow
-os.environ['TF_USE_LEGACY_KERAS'] = '1'
 
 import warnings
 warnings.filterwarnings("ignore", category=DeprecationWarning)
@@ -10,13 +8,11 @@ warnings.filterwarnings("ignore", category=UserWarning)
 import pytest
 import gymnasium as gym
 import numpy as np
-#from stable_baselines.common.atari_wrappers import FrameStack
-from drlhp.reward_predictor_core_network import net_cnn
+from drlhp.reward_predictor_core_network import NetCNN
 from drlhp import HumanPreferencesEnvWrapper
 import logging
 import time
-import tensorflow.compat.v1 as tf
-tf.disable_eager_execution()  # Required for v1 API compatibility
+import torch
 from random import randint
 
 # Create dummy environment
@@ -46,16 +42,20 @@ class DummyEnv(gym.Env):
 
 @pytest.fixture
 def dummy_pixel_env():
-    env = DummyEnv(observation_space=gym.spaces.Box(shape=(64, 64, 3), low=0, high=255), action_space=gym.spaces.Discrete(25))
-    # env = FrameStack(env, n_frames=4)
-    return env
+    env = DummyEnv(observation_space=gym.spaces.Box(shape=(84, 84, 4), low=0, high=255, dtype=np.uint8), action_space=gym.spaces.Discrete(25))
+    yield env
+    # Explicit cleanup
+    try:
+        env.close()
+    except:
+        pass
 
 
 def test_segment_creation(dummy_pixel_env):
     # Test that we can build up segments from environment steps
 
     drlhp_env = HumanPreferencesEnvWrapper(dummy_pixel_env,
-                                           reward_predictor_network=net_cnn,
+                                           reward_predictor_network=NetCNN,
                                            segment_length=10,
                                            mp_context='spawn',
                                            train_reward=False, #Just collect segments for this test
@@ -75,10 +75,8 @@ def test_segment_creation(dummy_pixel_env):
 def test_automatic_preference_collection(dummy_pixel_env):
     # Test that we can collect preference and that they're successfully added to the PrefDB
 
-    tf.compat.v1.reset_default_graph()
-
     drlhp_env = HumanPreferencesEnvWrapper(dummy_pixel_env,
-                                           reward_predictor_network=net_cnn,
+                                           reward_predictor_network=NetCNN,
                                            segment_length=10,
                                            mp_context='spawn',
                                            train_reward=False,
@@ -88,12 +86,23 @@ def test_automatic_preference_collection(dummy_pixel_env):
                                            pref_interface_log_level=logging.DEBUG)
 
     drlhp_env.reset()
-    time.sleep(8)
-    for i in range(100):
+    # Give processes time to start up
+    time.sleep(2)
+
+    # Generate enough steps to create sufficient segments
+    # Need 10 segments minimum for PrefInterface to start
+    # segment_length=10, so need 100+ steps
+    for i in range(120):
         _ = drlhp_env.step(drlhp_env.action_space.sample())
-    time.sleep(15)
-    assert drlhp_env.pref_db_size.value > 1
+        # Add small delay every 10 steps to allow queue to drain
+        if i % 10 == 0 and i > 0:
+            time.sleep(0.5)
+
+    # Wait for preferences to be generated and stored
+    time.sleep(10)
+
     print(f"Size of pref DB: {drlhp_env.pref_db_size.value}")
+    assert drlhp_env.pref_db_size.value > 1, f"Expected pref_db_size > 1, got {drlhp_env.pref_db_size.value}"
     drlhp_env.close()
     time.sleep(3)
 
@@ -101,9 +110,8 @@ def test_automatic_preference_collection(dummy_pixel_env):
 def test_reward_training(dummy_pixel_env):
     # Test that we can take at least 5 training steps of the reward predictor, and successfully switch to
     # using that for our reward once that many steps are taken
-    tf.compat.v1.reset_default_graph()
     drlhp_env = HumanPreferencesEnvWrapper(dummy_pixel_env,
-                                           reward_predictor_network=net_cnn,
+                                           reward_predictor_network=NetCNN,
                                            segment_length=5,
                                            mp_context='spawn',
                                            n_initial_training_steps=5,
@@ -117,13 +125,26 @@ def test_reward_training(dummy_pixel_env):
                                            log_dir="testing_logs")
 
     drlhp_env.reset()
-    time.sleep(8)
-    for i in range(150):
+    # Give processes time to start
+    time.sleep(2)
+
+    # Generate more steps with pauses to allow queue drainage
+    for i in range(200):
         _ = drlhp_env.step(drlhp_env.action_space.sample())
-    time.sleep(20)
+        # Add small delay every 20 steps
+        if i % 20 == 0 and i > 0:
+            time.sleep(0.3)
+
+    # Wait for training to complete
+    time.sleep(15)
+
+    
+    # Take one more step to trigger the switch to reward predictor
+    # (the switch only happens during step() calls)
     _ = drlhp_env.step(drlhp_env.action_space.sample())
     print(f"Training steps taken: {drlhp_env.reward_training_steps.value}")
     print(f"Pref DB size: {drlhp_env.pref_db_size.value}")
-    assert drlhp_env.using_reward_from_predictor
+    assert drlhp_env.using_reward_from_predictor, \
+        f"Expected using_reward_from_predictor=True, but got False. Training steps: {drlhp_env.reward_training_steps.value}, DB size: {drlhp_env.pref_db_size.value}"
     drlhp_env.close()
     time.sleep(3)

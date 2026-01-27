@@ -1,395 +1,409 @@
+"""
+PyTorch implementation of RewardPredictorNetwork and RewardPredictorEnsemble.
+"""
+
 import os
-# Must be set before importing TensorFlow to use tf-keras instead of Keras 3
-os.environ.setdefault('TF_USE_LEGACY_KERAS', '1')
-
-import tensorflow.compat.v1 as tf
-tf.logging.set_verbosity(tf.logging.ERROR)
-# Disable eager execution to use v1 API
-tf.disable_eager_execution()
-
 import os.path as osp
 import time
-
-from drlhp import tf_log as easy_tf_log
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.utils.tensorboard import SummaryWriter
 import numpy as np
 from numpy.testing import assert_equal
 
 from drlhp.utils import RunningStat, batch_iter
 
 
+class RewardPredictorNetwork(nn.Module):
+    """
+    Predict the reward that a human would assign to each frame of
+    the input trajectory, trained using the human's preferences between
+    pairs of trajectories.
+    """
+    
+    def __init__(self, core_network_cls, dropout, batchnorm, obs_shape):
+        """
+        Args:
+            core_network_cls: Class (not instance) of the core network
+            dropout: Dropout probability
+            batchnorm: Whether to use batch normalization
+            obs_shape: Tuple of (height, width, channels)
+        """
+        super().__init__()
+        self.core_network = core_network_cls(batchnorm=batchnorm, dropout=dropout)
+        self.obs_shape = obs_shape
+        
+    def forward(self, s1, s2):
+        """
+        Forward pass for trajectory pair.
+        
+        Args:
+            s1: Tensor of shape (batch_size, n_frames, h, w, c)
+            s2: Tensor of shape (batch_size, n_frames, h, w, c)
+            
+        Returns:
+            r1: Rewards for each frame in s1, shape (batch_size, n_frames)
+            r2: Rewards for each frame in s2, shape (batch_size, n_frames)
+            rs1: Summed rewards for s1, shape (batch_size,)
+            rs2: Summed rewards for s2, shape (batch_size,)
+            pred: Predicted preferences, shape (batch_size, 2)
+        """
+        batch_size = s1.shape[0]
+        n_frames = s1.shape[1]
+        h, w, c = self.obs_shape
+        
+        # Reshape to (batch_size * n_frames, h, w, c)
+        s1_unrolled = s1.reshape(-1, h, w, c)
+        s2_unrolled = s2.reshape(-1, h, w, c)
+        
+        # Get rewards for each frame
+        _r1 = self.core_network(s1_unrolled)  # (batch_size * n_frames,)
+        _r2 = self.core_network(s2_unrolled)  # (batch_size * n_frames,)
+        
+        # Reshape back to (batch_size, n_frames)
+        r1 = _r1.reshape(batch_size, n_frames)
+        r2 = _r2.reshape(batch_size, n_frames)
+        
+        # Sum rewards over frames
+        rs1 = torch.sum(r1, dim=1)  # (batch_size,)
+        rs2 = torch.sum(r2, dim=1)  # (batch_size,)
+        
+        # Stack and compute softmax for preference prediction
+        rs = torch.stack([rs1, rs2], dim=1)  # (batch_size, 2)
+        pred = F.softmax(rs, dim=1)  # (batch_size, 2)
+        
+        return r1, r2, rs1, rs2, pred
+    
+    def predict_reward(self, s):
+        """
+        Predict rewards for a single trajectory.
+        
+        Args:
+            s: Tensor of shape (n_frames, h, w, c)
+            
+        Returns:
+            Rewards for each frame, shape (n_frames,)
+        """
+        with torch.no_grad():
+            rewards = self.core_network(s)
+        return rewards
+
+
 class RewardPredictorEnsemble:
     """
     An ensemble of reward predictors and associated helper functions.
     """
-
+    
     def __init__(self,
-                 core_network,
+                 core_network_cls,
                  obs_shape,
                  logger,
                  lr=1e-4,
                  batchnorm=False,
                  dropout=0.0,
                  n_preds=1,
-                 log_dir=None):
+                 log_dir=None,
+                 device='cpu'):
+        """
+        Args:
+            core_network_cls: Class of the core network (e.g., NetCNN)
+            obs_shape: Tuple of (height, width, channels)
+            logger: Logger instance
+            lr: Learning rate
+            batchnorm: Whether to use batch normalization
+            dropout: Dropout probability  
+            n_preds: Number of ensemble members
+            log_dir: Directory for checkpoints and logs
+            device: 'cpu' or 'cuda'
+        """
         self.n_preds = n_preds
         self.obs_shape = obs_shape
-        self.sess = tf.Session()
         self.logger = logger
-        graph = tf.get_default_graph()
-        self.rps = []
-        with graph.as_default():
-            for pred_n in range(n_preds):
-                #with tf.device(device_setter):
-
-                # Create pred_n different reward predictors, each of which are in their own variable scope
-                with tf.variable_scope("pred_{}".format(pred_n)):
-                    rp = RewardPredictorNetwork(
-                        core_network=core_network,
-                        dropout=dropout,
-                        batchnorm=batchnorm,
-                        lr=lr,
-                        obs_shape=self.obs_shape)
-                self.rps.append(rp)
-
-            self.init_op = tf.global_variables_initializer()
-            # Why save_relative_paths=True?
-            # So that the plain-text 'checkpoint' file written uses relative paths,
-            # which seems to be needed in order to avoid confusing saver.restore()
-            # when restoring from FloydHub runs.
-            self.saver = tf.train.Saver(max_to_keep=1, save_relative_paths=True)
-            self.summaries = self.add_summary_ops()
-
-        # Try to fix bug, based on here https://stackoverflow.com/questions/34001922/failedpreconditionerror-attempting-to-use-uninitialized-in-tensorflow
-        init_op = tf.global_variables_initializer()
-        try:
-            self.sess.run(init_op)
-        except Exception as e:
-            print(e)
-        self.checkpoint_dir = osp.join(log_dir,
-                                        'reward_predictor_checkpoints')
-        self.checkpoint_file = osp.join(self.checkpoint_dir, 'reward_predictor.ckpt')
-        self.train_writer = tf.summary.FileWriter(
-            osp.join(log_dir, 'reward_predictor', 'train'), flush_secs=5)
-        self.test_writer = tf.summary.FileWriter(
-            osp.join(log_dir, 'reward_predictor', 'test'), flush_secs=5)
-
+        self.device = torch.device(device)
+        self.lr = lr
+        
+        # Create ensemble members
+        self.networks = []
+        self.optimizers = []
+        for pred_n in range(n_preds):
+            network = RewardPredictorNetwork(
+                core_network_cls=core_network_cls,
+                dropout=dropout,
+                batchnorm=batchnorm,
+                obs_shape=obs_shape
+            ).to(self.device)
+            optimizer = torch.optim.Adam(network.parameters(), lr=lr)
+            self.networks.append(network)
+            self.optimizers.append(optimizer)
+        
+        # Setup logging
+        self.checkpoint_dir = osp.join(log_dir, 'reward_predictor_checkpoints')
+        os.makedirs(self.checkpoint_dir, exist_ok=True)
+        self.checkpoint_file = osp.join(self.checkpoint_dir, 'reward_predictor.pt')
+        
+        self.train_writer = SummaryWriter(
+            osp.join(log_dir, 'reward_predictor', 'train'))
+        self.test_writer = SummaryWriter(
+            osp.join(log_dir, 'reward_predictor', 'test'))
+        
+        # For tracking training
         self.n_steps = 0
-        self.r_norm = RunningStat(shape=n_preds)
-
-        misc_logs_dir = osp.join(log_dir, 'reward_predictor', 'misc')
-        easy_tf_log.set_dir(misc_logs_dir)
-
-    @staticmethod
-    def init_sess(cluster_dict, cluster_job_name):
-        graph = tf.Graph()
-        cluster = tf.train.ClusterSpec(cluster_dict)
-        config = tf.ConfigProto(gpu_options={'allow_growth': True})
-        server = tf.train.Server(cluster, job_name=cluster_job_name, config=config)
-        sess = tf.Session(server.target, graph)
-        return graph, sess
-
-    def add_summary_ops(self):
-        summary_ops = []
-
-        for pred_n, rp in enumerate(self.rps):
-            name = 'reward_predictor_accuracy_{}'.format(pred_n)
-            op = tf.summary.scalar(name, rp.accuracy)
-            summary_ops.append(op)
-            name = 'reward_predictor_loss_{}'.format(pred_n)
-            op = tf.summary.scalar(name, rp.loss)
-            summary_ops.append(op)
-
-        mean_accuracy = tf.reduce_mean([rp.accuracy for rp in self.rps])
-        op = tf.summary.scalar('reward_predictor_accuracy_mean', mean_accuracy)
-        summary_ops.append(op)
-
-        mean_loss = tf.reduce_mean([rp.loss for rp in self.rps])
-        op = tf.summary.scalar('reward_predictor_loss_mean', mean_loss)
-        summary_ops.append(op)
-
-        summaries = tf.summary.merge(summary_ops)
-
-        return summaries
-
+        self.r_norm = RunningStat(shape=(n_preds,))
+    
     def init_network(self, load_ckpt_dir=None):
+        """Initialize or load network weights."""
         if load_ckpt_dir:
-            ckpt_file = tf.train.latest_checkpoint(load_ckpt_dir)
-            if ckpt_file is None:
-                msg = "No reward predictor checkpoint found in '{}'".format(
-                    load_ckpt_dir)
-                raise FileNotFoundError(msg)
-            self.saver.restore(self.sess, ckpt_file)
-            self.logger.info("Loaded reward predictor checkpoint from '{}'".format(ckpt_file))
+            ckpt_file = osp.join(load_ckpt_dir, 'reward_predictor.pt')
+            if not osp.exists(ckpt_file):
+                raise FileNotFoundError(
+                    f"No reward predictor checkpoint found at '{ckpt_file}'")
+            # Use weights_only=False for our own trusted checkpoints
+            # (RunningStat and numpy arrays inside cause issues with weights_only=True)
+            checkpoint = torch.load(ckpt_file, map_location=self.device, weights_only=False)
+            
+            for i, (network, optimizer) in enumerate(zip(self.networks, self.optimizers)):
+                network.load_state_dict(checkpoint[f'network_{i}'])
+                optimizer.load_state_dict(checkpoint[f'optimizer_{i}'])
+            
+            self.n_steps = checkpoint.get('n_steps', 0)
+            self.r_norm = checkpoint.get('r_norm', RunningStat(shape=(self.n_preds,)))
+            self.logger.info(f"Loaded reward predictor checkpoint from '{ckpt_file}'")
         else:
-            self.sess.run(self.init_op)
-
+            # Networks are already randomly initialized
+            pass
+    
     def save(self):
-        ckpt_name = self.saver.save(self.sess,
-                                    self.checkpoint_file,
-                                    self.n_steps)
-        self.logger.info("Saved reward predictor checkpoint to '{}'".format(ckpt_name))
-
+        """Save network weights and state."""
+        checkpoint = {
+            'n_steps': self.n_steps,
+            'r_norm': self.r_norm,
+        }
+        for i, (network, optimizer) in enumerate(zip(self.networks, self.optimizers)):
+            checkpoint[f'network_{i}'] = network.state_dict()
+            checkpoint[f'optimizer_{i}'] = optimizer.state_dict()
+        
+        torch.save(checkpoint, self.checkpoint_file)
+        self.logger.info(f"Saved reward predictor checkpoint to '{self.checkpoint_file}'")
+    
     def raw_rewards(self, obs):
         """
         Return (unnormalized) reward for each frame of a single segment
         from each member of the ensemble.
+        
+        Args:
+            obs: NumPy array of shape (n_steps, h, w, c)
+            
+        Returns:
+            rewards: NumPy array of shape (n_preds, n_steps)
         """
         n_steps = obs.shape[0]
-        feed_dict = {}
-        for rp in self.rps:
-            feed_dict[rp.training] = False
-            feed_dict[rp.s1] = [obs]
-        # This will return nested lists of sizes n_preds x 1 x nsteps
-        # (x 1 because of the batch size of 1)
-        rs = self.sess.run([rp.r1 for rp in self.rps], feed_dict)
-        rs = np.array(rs)
-        # Get rid of the extra x 1 dimension
-        rs = rs[:, 0, :]
-        assert_equal(rs.shape, (self.n_preds, n_steps))
-        return rs
-
+        
+        # Convert to tensor
+        obs_tensor = torch.from_numpy(obs).float().to(self.device)
+        
+        # Get rewards from each ensemble member
+        rewards_list = []
+        for network in self.networks:
+            network.eval()
+            with torch.no_grad():
+                r = network.predict_reward(obs_tensor)
+                rewards_list.append(r.cpu().numpy())
+        
+        rewards = np.array(rewards_list)
+        assert_equal(rewards.shape, (self.n_preds, n_steps))
+        return rewards
+    
     def reward(self, obs):
         """
         Return (normalized) reward for each frame of a single segment.
-
-        (Normalization involves normalizing the rewards from each member of the
-        ensemble separately, then averaging the resulting rewards across all
-        ensemble members.)
+        
+        Args:
+            obs: NumPy array of shape (n_steps, h, w, c)
+            
+        Returns:
+            rewards: NumPy array of shape (n_steps,)
         """
         n_steps = obs.shape[0]
-
+        
         # Get unnormalized rewards
-
         ensemble_rs = self.raw_rewards(obs)
-        #self.logger.debug("Unnormalized rewards:\n%s", ensemble_rs)
-
+        
         # Normalize rewards
-
-        # Note that we implement this here instead of in the network itself
-        # because:
-        # * It's simpler not to do it in TensorFlow
-        # * Preference prediction doesn't need normalized rewards. Only
-        #   rewards sent to the the RL algorithm need to be normalized.
-        #   So we can save on computation.
-
-        # Page 4:
-        # "We normalized the rewards produced by r^ to have zero mean and
-        #  constant standard deviation."
-        # Page 15: (Atari)
-        # "Since the reward predictor is ultimately used to compare two sums
-        #  over timesteps, its scale is arbitrary, and we normalize it to have
-        #  a standard deviation of 0.05"
-        # Page 5:
-        # "The estimate r^ is defined by independently normalizing each of
-        #  these predictors..."
-
-        # We want to keep track of running mean/stddev for each member of the
-        # ensemble separately, so we have to be a little careful here.
+        # Page 4: "We normalized the rewards produced by r^ to have zero mean and
+        #          constant standard deviation."
+        # Page 15: "...normalize it to have a standard deviation of 0.05"
+        # Page 5: "The estimate r^ is defined by independently normalizing each of
+        #          these predictors..."
+        
         assert_equal(ensemble_rs.shape, (self.n_preds, n_steps))
         ensemble_rs = ensemble_rs.transpose()
         assert_equal(ensemble_rs.shape, (n_steps, self.n_preds))
+        
         for ensemble_rs_step in ensemble_rs:
             self.r_norm.push(ensemble_rs_step)
+        
         ensemble_rs -= self.r_norm.mean
         ensemble_rs /= (self.r_norm.std + 1e-12)
         ensemble_rs *= 0.05
         ensemble_rs = ensemble_rs.transpose()
         assert_equal(ensemble_rs.shape, (self.n_preds, n_steps))
-        #self.logger.debug("Reward mean/stddev:\n%s %s",
-        #                  self.r_norm.mean,
-        #                  self.r_norm.std)
-        #self.logger.debug("Normalized rewards:\n%s", ensemble_rs)
-
+        
         # "...and then averaging the results."
         rs = np.mean(ensemble_rs, axis=0)
-        assert_equal(rs.shape, (n_steps, ))
-        #self.logger.debug("After ensemble averaging:\n%s", rs)
-
+        assert_equal(rs.shape, (n_steps,))
+        
         return rs
-
+    
     def preferences(self, s1s, s2s):
         """
-        Predict probability of human preferring one segment over another
-        for each segment in the supplied batch of segment pairs.
+        Predict probability of human preferring one segment over another.
+        
+        Args:
+            s1s: NumPy array of shape (batch_size, n_frames, h, w, c)
+            s2s: NumPy array of shape (batch_size, n_frames, h, w, c)
+            
+        Returns:
+            preds: List of NumPy arrays, one per ensemble member,
+                   each of shape (batch_size, 2)
         """
-        feed_dict = {}
-        for rp in self.rps:
-            feed_dict[rp.s1] = s1s
-            feed_dict[rp.s2] = s2s
-            feed_dict[rp.training] = False
-        preds = self.sess.run([rp.pred for rp in self.rps], feed_dict)
+        s1s_tensor = torch.from_numpy(s1s).float().to(self.device)
+        s2s_tensor = torch.from_numpy(s2s).float().to(self.device)
+        
+        preds = []
+        for network in self.networks:
+            network.eval()
+            with torch.no_grad():
+                _, _, _, _, pred = network(s1s_tensor, s2s_tensor)
+                preds.append(pred.cpu().numpy())
+        
         return preds
-
+    
     def train(self, prefs_train, prefs_val, val_interval):
         """
         Train all ensemble members for one epoch.
+        
+        Args:
+            prefs_train: Training preference database
+            prefs_val: Validation preference database  
+            val_interval: Steps between validation runs
         """
-
         start_steps = self.n_steps
         start_time = time.time()
-
-        for ind, batch in enumerate(batch_iter(prefs_train.prefs,
-                                               batch_size=32,
-                                               shuffle=True)):
+        
+        for batch in batch_iter(prefs_train.prefs, batch_size=32, shuffle=True):
             self.train_step(batch, prefs_train)
             self.n_steps += 1
-
+            
             if self.n_steps and self.n_steps % val_interval == 0:
                 self.val_step(prefs_val)
+        
         end_time = time.time()
         end_steps = self.n_steps
         rate = (end_steps - start_steps) / (end_time - start_time)
-        easy_tf_log.tflog('reward_predictor_training_steps_per_second',
-                          rate)
-
+        self.train_writer.add_scalar('steps_per_second', rate, self.n_steps)
+    
     def train_step(self, batch, prefs_train):
-        s1s = [prefs_train.segments[k1] for k1, k2, pref, in batch]
-        s2s = [prefs_train.segments[k2] for k1, k2, pref, in batch]
-        prefs = [pref for k1, k2, pref, in batch]
-        feed_dict = {}
-        for rp in self.rps:
-            feed_dict[rp.s1] = s1s
-            feed_dict[rp.s2] = s2s
-            feed_dict[rp.pref] = prefs
-            feed_dict[rp.training] = True
-        ops = [self.summaries, [rp.train for rp in self.rps]]
-        summaries, _ = self.sess.run(ops, feed_dict)
-        self.train_writer.add_summary(summaries, self.n_steps)
-
-
+        """
+        Perform one training step on a batch.
+        
+        Args:
+            batch: List of (k1, k2, pref) tuples
+            prefs_train: Training preference database
+        """
+        s1s = np.array([prefs_train.segments[k1] for k1, k2, pref in batch])
+        s2s = np.array([prefs_train.segments[k2] for k1, k2, pref in batch])
+        prefs = np.array([pref for k1, k2, pref in batch])
+        
+        s1s_tensor = torch.from_numpy(s1s).float().to(self.device)
+        s2s_tensor = torch.from_numpy(s2s).float().to(self.device)
+        prefs_tensor = torch.from_numpy(prefs).float().to(self.device)
+        
+        total_loss = 0
+        total_accuracy = 0
+        
+        for i, (network, optimizer) in enumerate(zip(self.networks, self.optimizers)):
+            network.train()
+            optimizer.zero_grad()
+            
+            _, _, rs1, rs2, pred = network(s1s_tensor, s2s_tensor)
+            
+            # Compute loss (cross-entropy)
+            rs = torch.stack([rs1, rs2], dim=1)
+            loss = F.cross_entropy(rs, prefs_tensor)
+            
+            # Compute accuracy
+            preds_correct = (torch.argmax(prefs_tensor, dim=1) == 
+                           torch.argmax(pred, dim=1))
+            accuracy = preds_correct.float().mean()
+            
+            # Backward pass
+            loss.backward()
+            optimizer.step()
+            
+            total_loss += loss.item()
+            total_accuracy += accuracy.item()
+            
+            # Log individual network metrics
+            self.train_writer.add_scalar(f'loss_{i}', loss.item(), self.n_steps)
+            self.train_writer.add_scalar(f'accuracy_{i}', accuracy.item(), self.n_steps)
+        
+        # Log mean metrics
+        mean_loss = total_loss / self.n_preds
+        mean_accuracy = total_accuracy / self.n_preds
+        self.train_writer.add_scalar('loss_mean', mean_loss, self.n_steps)
+        self.train_writer.add_scalar('accuracy_mean', mean_accuracy, self.n_steps)
+    
     def val_step(self, prefs_val):
+        """
+        Perform validation on validation set.
+        
+        Args:
+            prefs_val: Validation preference database
+        """
         val_batch_size = 32
         if len(prefs_val) <= val_batch_size:
             batch = prefs_val.prefs
         else:
             idxs = np.random.choice(len(prefs_val.prefs),
-                                    val_batch_size,
-                                    replace=False)
+                                  val_batch_size,
+                                  replace=False)
             batch = [prefs_val.prefs[i] for i in idxs]
-        s1s = [prefs_val.segments[k1] for k1, k2, pref, in batch]
-        s2s = [prefs_val.segments[k2] for k1, k2, pref, in batch]
-        prefs = [pref for k1, k2, pref, in batch]
-        feed_dict = {}
-        for rp in self.rps:
-            feed_dict[rp.s1] = s1s
-            feed_dict[rp.s2] = s2s
-            feed_dict[rp.pref] = prefs
-            feed_dict[rp.training] = False
-        summaries = self.sess.run(self.summaries, feed_dict)
-        self.test_writer.add_summary(summaries, self.n_steps)
-
-
-class RewardPredictorNetwork:
-    """
-    Predict the reward that a human would assign to each frame of
-    the input trajectory, trained using the human's preferences between
-    pairs of trajectories.
-
-    Network inputs:
-    - s1/s2     Trajectory pairs
-    - pref      Preferences between each pair of trajectories
-    Network outputs:
-    - r1/r2     Reward predicted for each frame
-    - rs1/rs2   Reward summed over all frames for each trajectory
-    - pred      Predicted preference
-    """
-
-    def __init__(self, core_network, dropout, batchnorm, lr, obs_shape):
-        training = tf.placeholder(tf.bool)
-        # Each element of the batch is one trajectory segment.
-        # (Dimensions are n segments x n frames per segment x ...)
-        h, w, c = obs_shape
-        s1 = tf.placeholder(tf.float32, shape=(None, None, h, w, c))
-        s2 = tf.placeholder(tf.float32, shape=(None, None, h, w, c))
-        # For each trajectory segment, there is one human judgement.
-        pref = tf.placeholder(tf.float32, shape=(None, 2))
-
-        # Concatenate trajectory segments so that the first dimension is just
-        # frames
-        # (necessary because of conv layer's requirements on input shape)
-        s1_unrolled = tf.reshape(s1, [-1, h, w, c])
-        s2_unrolled = tf.reshape(s2, [-1, h, w, c])
-
-        # Predict rewards for each frame in the unrolled batch
-        _r1 = core_network(
-            s=s1_unrolled,
-            dropout=dropout,
-            batchnorm=batchnorm,
-            reuse=False,
-            training=training)
-        _r2 = core_network(
-            s=s2_unrolled,
-            dropout=dropout,
-            batchnorm=batchnorm,
-            reuse=True,
-            training=training)
-
-        # Shape should be 'unrolled batch size'
-        # where 'unrolled batch size' is 'batch size' x 'n frames per segment'
-        c1 = tf.assert_rank(_r1, 1)
-        c2 = tf.assert_rank(_r2, 1)
-        with tf.control_dependencies([c1, c2]):
-            # Re-roll to 'batch size' x 'n frames per segment'
-            __r1 = tf.reshape(_r1, tf.shape(s1)[0:2])
-            __r2 = tf.reshape(_r2, tf.shape(s2)[0:2])
-        # Shape should be 'batch size' x 'n frames per segment'
-        c1 = tf.assert_rank(__r1, 2)
-        c2 = tf.assert_rank(__r2, 2)
-        with tf.control_dependencies([c1, c2]):
-            r1 = __r1
-            r2 = __r2
-
-        # Sum rewards over all frames in each segment
-        _rs1 = tf.reduce_sum(r1, axis=1)
-        _rs2 = tf.reduce_sum(r2, axis=1)
-        # Shape should be 'batch size'
-        c1 = tf.assert_rank(_rs1, 1)
-        c2 = tf.assert_rank(_rs2, 1)
-        with tf.control_dependencies([c1, c2]):
-            rs1 = _rs1
-            rs2 = _rs2
-
-        # Predict preferences for each segment
-        _rs = tf.stack([rs1, rs2], axis=1)
-        # Shape should be 'batch size' x 2
-        c1 = tf.assert_rank(_rs, 2)
-        with tf.control_dependencies([c1]):
-            rs = _rs
-        _pred = tf.nn.softmax(rs)
-        # Shape should be 'batch_size' x 2
-        c1 = tf.assert_rank(_pred, 2)
-        with tf.control_dependencies([c1]):
-            pred = _pred
-
-        preds_correct = tf.equal(tf.argmax(pref, 1), tf.argmax(pred, 1))
-        accuracy = tf.reduce_mean(tf.cast(preds_correct, tf.float32))
-
-        _loss = tf.nn.softmax_cross_entropy_with_logits_v2(labels=pref,
-                                                           logits=rs)
-        # Shape should be 'batch size'
-        c1 = tf.assert_rank(_loss, 1)
-        with tf.control_dependencies([c1]):
-            loss = tf.reduce_sum(_loss)
-
-        # Make sure that batch normalization ops are updated
-        update_ops = tf.get_collection(tf.GraphKeys.UPDATE_OPS)
-
-        with tf.control_dependencies(update_ops):
-            train = tf.train.AdamOptimizer(learning_rate=lr).minimize(loss)
-
-        # Inputs
-        self.training = training
-        self.s1 = s1
-        self.s2 = s2
-        self.pref = pref
-
-        # Outputs
-        self.r1 = r1
-        self.r2 = r2
-        self.rs1 = rs1
-        self.rs2 = rs2
-        self.pred = pred
-
-        self.accuracy = accuracy
-        self.loss = loss
-        self.train = train
+        
+        s1s = np.array([prefs_val.segments[k1] for k1, k2, pref in batch])
+        s2s = np.array([prefs_val.segments[k2] for k1, k2, pref in batch])
+        prefs = np.array([pref for k1, k2, pref in batch])
+        
+        s1s_tensor = torch.from_numpy(s1s).float().to(self.device)
+        s2s_tensor = torch.from_numpy(s2s).float().to(self.device)
+        prefs_tensor = torch.from_numpy(prefs).float().to(self.device)
+        
+        total_loss = 0
+        total_accuracy = 0
+        
+        for i, network in enumerate(self.networks):
+            network.eval()
+            with torch.no_grad():
+                _, _, rs1, rs2, pred = network(s1s_tensor, s2s_tensor)
+                
+                # Compute loss
+                rs = torch.stack([rs1, rs2], dim=1)
+                loss = F.cross_entropy(rs, prefs_tensor)
+                
+                # Compute accuracy
+                preds_correct = (torch.argmax(prefs_tensor, dim=1) == 
+                               torch.argmax(pred, dim=1))
+                accuracy = preds_correct.float().mean()
+                
+                total_loss += loss.item()
+                total_accuracy += accuracy.item()
+                
+                # Log individual network metrics
+                self.test_writer.add_scalar(f'loss_{i}', loss.item(), self.n_steps)
+                self.test_writer.add_scalar(f'accuracy_{i}', accuracy.item(), self.n_steps)
+        
+        # Log mean metrics
+        mean_loss = total_loss / self.n_preds
+        mean_accuracy = total_accuracy / self.n_preds
+        self.test_writer.add_scalar('loss_mean', mean_loss, self.n_steps)
+        self.test_writer.add_scalar('accuracy_mean', mean_accuracy, self.n_steps)

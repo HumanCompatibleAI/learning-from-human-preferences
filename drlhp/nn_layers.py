@@ -1,46 +1,44 @@
-import tensorflow.compat.v1 as tf
+import torch
+import torch.nn as nn
 
 """
-Wrappers for TensorFlow's layers integrating batchnorm in the right place.
+PyTorch layers integrating batchnorm in the right place.
 """
 
 
-def conv_layer(x, filters, kernel_size, strides, batchnorm, training, name,
-               reuse, activation='relu'):
-    x = tf.compat.v1.layers.conv2d(
-        x,
-        filters,
-        kernel_size,
-        strides,
-        activation=None,
-        name=name,
-        reuse=reuse)
-
-    if batchnorm:
-        batchnorm_name = name + "_batchnorm"
-        x = tf.compat.v1.layers.batch_normalization(
-            x, training=training, reuse=reuse, name=batchnorm_name)
-
-    if activation == 'relu':
-        x = tf.nn.leaky_relu(x, alpha=0.01)
-    else:
-        raise Exception("Unknown activation for conv_layer", activation)
-
-    return x
+class ConvLayer(nn.Module):
+    """Conv2d layer with optional batch normalization and activation."""
+    
+    def __init__(self, in_channels, out_channels, kernel_size, stride, 
+                 batchnorm=False, activation='relu'):
+        super().__init__()
+        self.conv = nn.Conv2d(in_channels, out_channels, kernel_size, stride)
+        self.batchnorm = nn.BatchNorm2d(out_channels) if batchnorm else None
+        self.activation = activation
+        
+    def forward(self, x):
+        x = self.conv(x)
+        if self.batchnorm is not None:
+            x = self.batchnorm(x)
+        if self.activation == 'relu':
+            x = nn.functional.leaky_relu(x, negative_slope=0.01)
+        elif self.activation is not None:
+            raise Exception(f"Unknown activation for conv_layer: {self.activation}")
+        return x
 
 
-def dense_layer(x,
-                units,
-                name,
-                reuse,
-                activation=None):
-    x = tf.compat.v1.layers.dense(x, units, activation=None, name=name, reuse=reuse)
-
-    if activation is None:
-        pass
-    elif activation == 'relu':
-        x = tf.nn.leaky_relu(x, alpha=0.01)
-    else:
-        raise Exception("Unknown activation for dense_layer", activation)
-
-    return x
+class DenseLayer(nn.Module):
+    """Linear layer with optional activation."""
+    
+    def __init__(self, in_features, out_features, activation=None):
+        super().__init__()
+        self.linear = nn.Linear(in_features, out_features)
+        self.activation = activation
+        
+    def forward(self, x):
+        x = self.linear(x)
+        if self.activation == 'relu':
+            x = nn.functional.leaky_relu(x, negative_slope=0.01)
+        elif self.activation is not None:
+            raise Exception(f"Unknown activation for dense_layer: {self.activation}")
+        return x

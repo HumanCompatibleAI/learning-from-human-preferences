@@ -72,7 +72,7 @@ class PrefInterface:
             self.recv_segments(seg_pipe)
 
         pref_interface_fake_log(f"Preference interface has at least {self.min_segments_to_test} segments, starting to test", logging.INFO)
-        while True and kill_processes.value == 0:
+        while kill_processes.value == 0:
             if kill_processes.value == 1:
                 pref_interface_fake_log("Pref interface got kill signal, exiting", logging.INFO)
                 return
@@ -99,7 +99,11 @@ class PrefInterface:
             if pref is not None:
                 # We don't need the rewards from this point on, so just send
                 # the frames
-                pref_pipe.put((s1.frames, s2.frames, pref))
+                # Use non-blocking put to avoid hanging on full queue
+                try:
+                    pref_pipe.put((s1.frames, s2.frames, pref), block=False)
+                except queue.Full:
+                    pref_interface_fake_log("Pref pipe full, dropping preference", logging.WARNING)
             # If pref is None, the user answered "incomparable" for the segment
             # pair. The pair has been marked as tested; we just drop it.
 
@@ -109,14 +113,17 @@ class PrefInterface:
         """
         Receive segments from `seg_pipe` into circular buffer `segments`.
         """
-        max_wait_seconds = 0.5
+        max_wait_seconds = 0.2  # Reduced from 0.5 for faster response
         start_time = time.time()
         n_recvd = 0
+        # Try to drain the queue more aggressively
         while time.time() - start_time < max_wait_seconds:
             try:
-                segment = seg_pipe.get(block=True, timeout=max_wait_seconds)
+                # Use shorter timeout to be more responsive
+                segment = seg_pipe.get(block=True, timeout=0.1)
             except queue.Empty:
-                return
+                # If queue is empty, we're done for now
+                break
 
             if len(self.segments) < self.max_segs:
                 self.segments.append(segment)
@@ -124,9 +131,11 @@ class PrefInterface:
                 self.segments[self.seg_idx] = segment
                 self.seg_idx = (self.seg_idx + 1) % self.max_segs
             n_recvd += 1
-        easy_tf_log.tflog('segment_idx', self.seg_idx)
-        easy_tf_log.tflog('n_segments_rcvd', n_recvd)
-        easy_tf_log.tflog('n_segments', len(self.segments))
+        
+        if n_recvd > 0:
+            easy_tf_log.tflog('segment_idx', self.seg_idx)
+            easy_tf_log.tflog('n_segments_rcvd', n_recvd)
+            easy_tf_log.tflog('n_segments', len(self.segments))
 
     def sample_seg_pair(self):
         """

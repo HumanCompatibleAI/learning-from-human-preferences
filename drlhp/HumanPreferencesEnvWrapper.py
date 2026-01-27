@@ -1,7 +1,4 @@
 import os
-# Must be set before importing TensorFlow to use tf-keras instead of Keras 3
-os.environ.setdefault('TF_USE_LEGACY_KERAS', '1')
-
 import multiprocessing as mp
 from gymnasium import Wrapper, Env
 import numpy as np
@@ -12,7 +9,7 @@ import logging
 from drlhp.pref_db import Segment, PrefDB, PrefBuffer
 from drlhp.pref_interface import PrefInterface
 from drlhp.reward_predictor import RewardPredictorEnsemble
-from drlhp.reward_predictor_core_network import net_cnn
+from drlhp.reward_predictor_core_network import NetCNN
 from typing import Callable
 
 PREFS_VAL_FRACTION = 0.2
@@ -99,7 +96,7 @@ def _run_pref_interface(pref_interface: PrefInterface,
                        log_level=log_level)
 
 
-def _make_reward_predictor(reward_predictor_network: Callable,
+def _make_reward_predictor(reward_predictor_network_cls: type,
                            log_dir: str,
                            obs_shape: tuple,
                            logger: logging.Logger,
@@ -108,7 +105,7 @@ def _make_reward_predictor(reward_predictor_network: Callable,
     A helper function for making a RewardPredictorEnsemble and initiating it with a checkpoint, if one is present.
     If `checkpoint_dir` is None, the reward predictor will be initialized randomly
 
-    :param reward_predictor_network: A Tensorflow-trainable callable that takes in observations and outputs rewards
+    :param reward_predictor_network_cls: A PyTorch nn.Module class that takes in observations and outputs rewards
     :param log_dir: A string path specifying where you want RewardPredictorEnsemble to store logs and other artifacts
     :param obs_shape: A tuple specifying the observation shape that you'll want your RewardPredictorEnsemble to take in
     :param logger: The logger object we want to use to log progress within this function
@@ -118,7 +115,7 @@ def _make_reward_predictor(reward_predictor_network: Callable,
     :return: Your newly-created RewardPredictorEnsemble
     """
     reward_predictor = RewardPredictorEnsemble(
-        core_network=reward_predictor_network,
+        core_network_cls=reward_predictor_network_cls,
         log_dir=log_dir,
         batchnorm=False,
         dropout=0.0,
@@ -131,7 +128,7 @@ def _make_reward_predictor(reward_predictor_network: Callable,
     return reward_predictor
 
 
-def _train_reward_predictor(reward_predictor_network: Callable,
+def _train_reward_predictor(reward_predictor_network_cls: type,
                             train_reward: bool,
                             pretrained_reward_predictor_dir: str,
                             obs_shape: tuple,
@@ -187,7 +184,7 @@ def _train_reward_predictor(reward_predictor_network: Callable,
     reward_predictor_logger.setLevel(log_level)
     reward_predictor_logger.info("Process for PrefDB and Reward Predictor started")
     # Create a RewardPredictorEnsemble using the specified core network and obs shape
-    reward_predictor = _make_reward_predictor(reward_predictor_network,
+    reward_predictor = _make_reward_predictor(reward_predictor_network_cls,
                                               log_dir,
                                               obs_shape,
                                               reward_predictor_logger,
@@ -217,6 +214,8 @@ def _train_reward_predictor(reward_predictor_network: Callable,
         if not train_reward:
             # There might be some circumstances where we just want to collect and save preferences (for which we need
             # to create a PrefDB using this function) but might not want to actually train a reward model.
+            # Check kill flag more frequently when not training
+            time.sleep(0.1)
             continue
 
         if not minimum_prefs_met:
@@ -227,6 +226,12 @@ def _train_reward_predictor(reward_predictor_network: Callable,
                 continue
             else:
                 minimum_prefs_met = True
+        
+        # Check kill flag before starting expensive training
+        if kill_processes_flag.value == 1:
+            pref_buffer.stop_recv_thread()
+            return
+            
         if reward_training_steps.value % database_refresh_interval == 0:
             pref_db_train, pref_db_val = pref_buffer.get_dbs()
 
@@ -243,7 +248,7 @@ def _train_reward_predictor(reward_predictor_network: Callable,
 class HumanPreferencesEnvWrapper(Wrapper):
     def __init__(self,
                  env: Env,
-                 reward_predictor_network: Callable = net_cnn,
+                 reward_predictor_network: type = NetCNN,
                  train_reward: bool = True,
                  collect_prefs: bool = True,
                  segment_length: int = 40,
@@ -370,10 +375,9 @@ class HumanPreferencesEnvWrapper(Wrapper):
         self.reward_predictor_checkpoint_dir = os.path.join(log_dir, 'reward_predictor_checkpoints')
 
         # Create Queues and Values to handle multiprocessing communication
-        # TODO figure out how to make the mechanics of this work with larger Queues, so we don't drop segments on the
-        # TODO ground due to timing issues
-        self.seg_pipe = mp.get_context(self.mp_context).Queue(maxsize=5)
-        self.pref_pipe = mp.get_context(self.mp_context).Queue(maxsize=1)
+        # Increased maxsize to prevent blocking when multiple segments are generated quickly
+        self.seg_pipe = mp.get_context(self.mp_context).Queue(maxsize=20)
+        self.pref_pipe = mp.get_context(self.mp_context).Queue(maxsize=5)
         self.pref_db_size = mp.get_context(self.mp_context).Value('i', 0)
         self.kill_pref_interface_flag = mp.get_context(self.mp_context).Value('i', 0)
         self.kill_reward_training_flag = mp.get_context(self.mp_context).Value('i', 0)
@@ -473,7 +477,7 @@ class HumanPreferencesEnvWrapper(Wrapper):
         if self.reward_predictor is None:
             self.logger.info(f"Loading reward predictor from {model_load_dir}; will use its model reward now")
             self.reward_predictor = RewardPredictorEnsemble(
-                core_network=self.reward_predictor_network,
+                core_network_cls=self.reward_predictor_network,
                 log_dir=self.log_dir,
                 batchnorm=False,
                 dropout=0.0,
@@ -551,33 +555,61 @@ class HumanPreferencesEnvWrapper(Wrapper):
         self.logger.debug("Sending kill flags to processes")
         self.kill_reward_training_flag.value = 1
         self.kill_pref_interface_flag.value = 1
-
-        self.logger.debug("Joining processes that are running")
-        if self.reward_training_proc is not None:
-            self.reward_training_proc.join()
-        if self.pref_interface_proc is not None:
-            self.pref_interface_proc.join()
-
-        self.logger.debug("Draining and closing seg pipe")
-        # Drain the queue before closing to prevent join_thread() from hanging
+        
+        # Give a moment for processes to see the kill flags
+        time.sleep(0.5)
+        
+        self.logger.debug("Draining seg pipe to unblock any waiting threads")
+        # Drain queues BEFORE joining processes to unblock any threads waiting on them
         try:
             while True:
                 self.seg_pipe.get_nowait()
         except queue.Empty:
             pass
-        self.seg_pipe.close()
-        self.seg_pipe.join_thread()
         
-        self.logger.debug("Draining and closing pref pipe")
+        self.logger.debug("Draining pref pipe to unblock any waiting threads")
         try:
             while True:
                 self.pref_pipe.get_nowait()
         except queue.Empty:
             pass
-        self.pref_pipe.close()
-        self.pref_pipe.join_thread()
+
+        # Give threads time to notice they should stop
+        time.sleep(0.5)
+
+        self.logger.debug("Joining processes")
+        # Now join processes with timeout
+        if self.pref_interface_proc is not None and self.pref_interface_proc.is_alive():
+            self.pref_interface_proc.join(timeout=3)
+            if self.pref_interface_proc.is_alive():
+                self.logger.warning("Pref interface process did not terminate, terminating forcefully")
+                self.pref_interface_proc.terminate()
+                self.pref_interface_proc.join(timeout=1)
+                
+        if self.reward_training_proc is not None and self.reward_training_proc.is_alive():
+            self.reward_training_proc.join(timeout=3)
+            if self.reward_training_proc.is_alive():
+                self.logger.warning("Reward training process did not terminate, terminating forcefully")
+                self.reward_training_proc.terminate()
+                self.reward_training_proc.join(timeout=1)
+
+        self.logger.debug("Closing queues")
+        # Now we can safely close the queues
+        try:
+            self.seg_pipe.close()
+            self.seg_pipe.join_thread()
+        except Exception as e:
+            self.logger.debug(f"Error closing seg_pipe: {e}")
+        
+        try:
+            self.pref_pipe.close()
+            self.pref_pipe.join_thread()
+        except Exception as e:
+            self.logger.debug(f"Error closing pref_pipe: {e}")
+        
+        self.logger.debug("Cleanup complete")
 
     def close(self):
         self.logger.debug("env.close() was called")
         self._cleanup_processes()
-        self.env.close()
+        super().close()  # Call parent's close() instead of self.env.close()

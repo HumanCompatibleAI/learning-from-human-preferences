@@ -1,13 +1,13 @@
 """
-TensorFlow 2.x compatible logging wrapper to replace easy_tf_log.
+TensorBoard logging wrapper (PyTorch-compatible).
 """
 import os
-import tensorflow as tf
+from torch.utils.tensorboard import SummaryWriter
 
 
-class TFLogger:
+class TBLogger:
     """
-    Simple TensorFlow 2.x logging wrapper that mimics easy_tf_log API.
+    Simple TensorBoard logging wrapper.
     """
     
     def __init__(self):
@@ -20,7 +20,7 @@ class TFLogger:
         if log_dir:
             try:
                 os.makedirs(log_dir, exist_ok=True)
-                self.writer = tf.summary.create_file_writer(log_dir)
+                self.writer = SummaryWriter(log_dir)
                 self._enabled = True
             except Exception as e:
                 # If we can't create writer (e.g., wrong process context), disable logging
@@ -46,17 +46,15 @@ class TFLogger:
                 step = self.step_counters[key]
                 self.step_counters[key] += 1
             
-            with self.writer.as_default():
-                tf.summary.scalar(key, value, step=step)
-                self.writer.flush()
+            self.writer.add_scalar(key, value, step)
+            self.writer.flush()
         except (ValueError, RuntimeError, AttributeError):
-            # Silently fail if called from wrong context (e.g., different graph/process)
-            # This can happen in multiprocessing scenarios
+            # Silently fail if called from wrong context
             pass
 
 
 # Global logger instance to mimic easy_tf_log behavior
-_logger = TFLogger()
+_logger = TBLogger()
 
 
 def set_dir(log_dir):
