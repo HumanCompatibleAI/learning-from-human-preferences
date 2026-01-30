@@ -30,6 +30,7 @@ dependencies = [
     "tensorboard>=2.0",
     "opencv-python",
     "pyglet",
+    "inputs>=0.5",
 ]
 
 [project.optional-dependencies]

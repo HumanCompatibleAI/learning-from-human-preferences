@@ -9,7 +9,7 @@ import time
 import multiprocessing as mp
 from random import shuffle
 import sys
-from select import select
+from inputs import get_key
 
 from drlhp import tf_log as easy_tf_log
 import numpy as np
@@ -131,7 +131,7 @@ class PrefInterface:
                 self.segments[self.seg_idx] = segment
                 self.seg_idx = (self.seg_idx + 1) % self.max_segs
             n_recvd += 1
-        
+
         if n_recvd > 0:
             easy_tf_log.tflog('segment_idx', self.seg_idx)
             easy_tf_log.tflog('n_segments_rcvd', n_recvd)
@@ -160,32 +160,35 @@ class PrefInterface:
             vid.append(frame)
         for _ in range(self.n_pause_frames):
             vid.append(np.copy(vid[-1]))
-        print(f"Choose between segments {s1.hash} (L) and {s2.hash} (R). (E) for equal. Video length: {len(vid)}: ")
+        print(f"Choose between segments {s1.hash} (L) and {s2.hash} (R). (E) for equal, (S) to skip. Video length: {len(vid)}")
+        self.renderer.render(vid)
+
+        choice = None
+        print("Press L (left), R (right), E (equal), or S (skip)...")
         while True:
-            self.renderer.render(vid)
-            user_input, _, _ = select([sys.stdin], [], [], self.user_response_timeout)
-            if user_input:
-                choice = sys.stdin.readline().lstrip().rstrip()
-            else:
-                continue
-            # L = "I prefer the left segment"
-            # R = "I prefer the right segment"
-            # E = "I don't have a clear preference between the two segments"
-            # "" = "The segments are incomparable"
-            if choice == "L" or choice == "R" or choice == "E" or choice == "":
-                break
-            else:
-                log_func(f"Invalid choice {choice}", logging.WARNING)
+            try:
+                events = get_key()
+                for event in events:
+                    if event.ev_type == 'Key' and event.state == 1:
+                        choice = event.code.upper()
+                        if choice in ["KEY_L", "KEY_R", "KEY_E", "KEY_S"]:
+                            choice = choice.replace("KEY_", "")
+                            print(f"Got choice: {choice}")
+                            break
+            except Exception as e:
+                log_func(f"Error reading keyboard input: {e}", logging.WARNING)
                 continue
 
-        print("Got preference!")
+            if choice in ["L", "R", "E", "S"]:
+                break
+
         if choice == "L":
             pref = (1.0, 0.0)
         elif choice == "R":
             pref = (0.0, 1.0)
         elif choice == "E":
             pref = (0.5, 0.5)
-        elif choice == "":
+        elif choice == "S":
             pref = None
 
         self.vid_q.put([np.zeros(vid[0].shape, dtype=np.uint8)])
