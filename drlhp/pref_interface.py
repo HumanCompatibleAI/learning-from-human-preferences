@@ -160,35 +160,34 @@ class PrefInterface:
             vid.append(frame)
         for _ in range(self.n_pause_frames):
             vid.append(np.copy(vid[-1]))
-        print(f"Choose between segments {s1.hash} (L) and {s2.hash} (R). (E) for equal, (S) to skip. Video length: {len(vid)}")
+        print(f"Choose between segments {s1.hash} (LEFT) and {s2.hash} (RIGHT). Video length: {len(vid)}")
         self.renderer.render(vid)
 
         choice = None
-        print("Press L (left), R (right), E (equal), or S (skip)...")
+        print("Press ← (left), → (right), ↓ (equal), or ↑ (skip)...")
         while True:
             try:
                 events = get_key()
                 for event in events:
                     if event.ev_type == 'Key' and event.state == 1:
                         choice = event.code.upper()
-                        if choice in ["KEY_L", "KEY_R", "KEY_E", "KEY_S"]:
-                            choice = choice.replace("KEY_", "")
+                        if choice in ["KEY_LEFT", "KEY_RIGHT", "KEY_DOWN", "KEY_UP"]:
                             print(f"Got choice: {choice}")
                             break
             except Exception as e:
                 log_func(f"Error reading keyboard input: {e}", logging.WARNING)
                 continue
 
-            if choice in ["L", "R", "E", "S"]:
+            if choice in ["KEY_LEFT", "KEY_RIGHT", "KEY_DOWN", "KEY_UP"]:
                 break
 
-        if choice == "L":
+        if choice == "KEY_LEFT":
             pref = (1.0, 0.0)
-        elif choice == "R":
+        elif choice == "KEY_RIGHT":
             pref = (0.0, 1.0)
-        elif choice == "E":
+        elif choice == "KEY_DOWN":
             pref = (0.5, 0.5)
-        elif choice == "S":
+        elif choice == "KEY_UP":
             pref = None
 
         self.vid_q.put([np.zeros(vid[0].shape, dtype=np.uint8)])
