@@ -9,6 +9,91 @@
             "console": "integratedTerminal",
             "cwd": "${workspaceFolder}",
             "justMyCode": true
+        },
+        {
+            "name": "Workflow 1: Synthetic Prefs",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/scripts/run_workflows.py",
+            "args": [
+                "1",
+                "--segment_length", "10",
+                "--n_initial_training_steps", "10",
+                "--synthetic_preferences"
+            ],
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "justMyCode": true
+        },
+        {
+            "name": "Workflow 1: Human Prefs",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/scripts/run_workflows.py",
+            "args": [
+                "1",
+                "--segment_length", "10",
+                "--n_initial_training_steps", "10"
+            ],
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "justMyCode": true
+        },
+        {
+            "name": "Workflow 2: Collect (Synthetic)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/scripts/run_workflows.py",
+            "args": [
+                "2",
+                "--log_dir", "./drlhp_logs",
+                "--synthetic_preferences",
+                "--num_episodes", "12"
+            ],
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "justMyCode": true
+        },
+        {
+            "name": "Workflow 2: Collect (Human)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/scripts/run_workflows.py",
+            "args": [
+                "2",
+                "--log_dir", "./drlhp_logs",
+                "--num_episodes", "12"
+            ],
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "justMyCode": true
+        },
+        {
+            "name": "Workflow 3: Train from Prefs",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/scripts/run_workflows.py",
+            "args": [
+                "3",
+                "--prefs_dir", "./drlhp_logs",
+                "--ckpt_interval", "10"
+            ],
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "justMyCode": true
+        },
+        {
+            "name": "Workflow 4: Use Pretrained Model",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/scripts/run_workflows.py",
+            "args": [
+                "4",
+                "--pretrained_dir", "./drlhp_logs/reward_predictor_checkpoints"
+            ],
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "justMyCode": true
         }
     ]
 }
