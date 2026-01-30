@@ -117,21 +117,20 @@ class VideoRenderer:
         self.stop_render = True
 
     def render(self, frames):
-        v = Im()
+        if self.v is None:
+            self.v = Im()
         t = 0
         while True:
             start = time.time()
             zoomed_frame = zoom(frames[t], self.zoom_factor, order=1)
-            v.imshow(zoomed_frame)
+            self.v.imshow(zoomed_frame)
             end = time.time()
             render_time = end - start
             if self.mode == VideoRenderer.play_through_mode:
                 # Wait until having finished playing the current
-                # set of frames. Then, stop, and get the most
-                # recent set of frames.
+                # set of frames. Then keep the last frame visible.
                 t += self.playback_speed
                 if t >= len(frames):
-                    v.close()
                     return
                 else:
                     sleep_time = max(0, self.sleep_time-render_time)
