@@ -380,16 +380,91 @@ The existing `PrefDB` class stores segments directly. Migration path:
 2. Preferences reference episodes instead of storing segment data
 3. Segment deduplication no longer needed (disk space trade-off for simpler design)
 
+## Performance Considerations
+
+### Episode Saving: Synchronous vs Asynchronous
+
+**Current Implementation:** Synchronous (blocking) saves
+- `EpisodeRecorderWrapper` saves episodes immediately when terminated/truncated
+- Environment blocks during save operation (~100-200ms per episode)
+
+**When Current Approach is Sufficient:**
+- Episodes are short (<1000 steps)
+- Collection rate is slow (e.g., human-in-the-loop)
+- Observation spaces are small-to-medium (84×84×3 images)
+- Simplicity and reliability are prioritized
+
+**Estimated Save Times (SSD):**
+```
+Episode length: 1000 steps
+Observation: 84×84×3 uint8
+Raw size: ~21MB → Compressed: ~4MB
+Save time: ~100-200ms (array conversion + compression + write)
+```
+
+**When to Consider Asynchronous Saving:**
+
+Use background thread/process with queue when:
+- Running large-scale batch collection (thousands of episodes)
+- Episodes are very long (10k+ steps)
+- High-resolution observations (>256×256)
+- High-frequency parallel collection
+- Save time becomes noticeable bottleneck
+
+**Async Implementation Pattern (Future):**
+
+```python
+import threading
+import queue
+
+class AsyncEpisodeRecorderWrapper(gym.Wrapper):
+    def __init__(self, env, storage, ...):
+        self.save_queue = queue.Queue(maxsize=100)
+        self.save_thread = threading.Thread(target=self._save_worker, daemon=True)
+        self.save_thread.start()
+    
+    def _save_worker(self):
+        """Background thread saves episodes from queue."""
+        while True:
+            episode_data = self.save_queue.get()
+            if episode_data is None:  # Stop signal
+                break
+            self.storage.save_episode(**episode_data)
+            self.save_queue.task_done()
+    
+    def _save_episode(self):
+        """Queue episode for async save (non-blocking)."""
+        episode_data = {...}
+        self.save_queue.put(episode_data)
+    
+    def close(self):
+        """Wait for pending saves before closing."""
+        self.save_queue.join()  # Wait for queue to empty
+        self.save_queue.put(None)  # Stop signal
+        self.save_thread.join()
+        super().close()
+```
+
+**Trade-offs:**
+- **Pro:** Environment never blocks, higher throughput
+- **Pro:** Background compression/serialization
+- **Con:** Episodes saved out-of-order if multiple finish quickly
+- **Con:** Must ensure clean shutdown (`env.close()`) to avoid data loss
+- **Con:** Slightly more complex error handling
+
+**Recommendation:** Start with synchronous approach for simplicity. Profile actual collection workload and implement async only if blocking becomes measurable bottleneck.
+
 ## Next Steps
 
-1. Implement database initialization script (`init_db.py`)
-2. Create episode storage API (`episode_storage.py`)
-3. Update preference collection to store episode references
-4. Implement chunk query utilities
-5. Create PyTorch Dataset class for training workflows
-6. Add backup/restore utilities
+1. ✅ Implement database initialization (`episode_storage.py`)
+2. ✅ Create episode recorder wrapper (`episode_recorder.py`)
+3. ✅ Create trajectory collection script (`collect_trajectories.py`)
+4. Update preference collection to store episode references
+5. Implement chunk query utilities
+6. Create PyTorch Dataset class for training workflows
+7. Add backup/restore utilities
 
 ---
 
-**Document Version:** 1.0  
+**Document Version:** 1.1  
 **Last Updated:** 2026-01-31
