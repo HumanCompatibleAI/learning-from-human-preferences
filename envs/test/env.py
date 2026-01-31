@@ -11,9 +11,11 @@ class TestEnv(gym.Env):
     def __init__(self):
         super().__init__()
         
-        self.observation_space = spaces.Box(
-            low=0, high=255, shape=(84, 84, 3), dtype=np.uint8
-        )
+        self.observation_space = spaces.Dict({
+            "frame": spaces.Box(
+                low=0, high=255, shape=(84, 84, 3), dtype=np.uint8
+            )
+        })
         self.action_space = spaces.Discrete(2)
         
         self.max_steps = 10
@@ -34,7 +36,7 @@ class TestEnv(gym.Env):
         
         info = {"is_white_episode": self.is_white_episode}
         
-        return self.observation.copy(), info
+        return {"frame": self.observation.copy()}, info
     
     def step(self, action):
         self.current_step += 1
@@ -88,7 +90,7 @@ class TestEnv(gym.Env):
         
         info = {"is_white_episode": self.is_white_episode}
         
-        return self.observation.copy(), reward, terminated, truncated, info
+        return {"frame": self.observation.copy()}, reward, terminated, truncated, info
     
     def render(self):
         pass
