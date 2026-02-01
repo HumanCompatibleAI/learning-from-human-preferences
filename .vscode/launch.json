@@ -11,6 +11,37 @@
             "justMyCode": true
         },
         {
+            "name": "Collect Trajectories (10 episodes)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/scripts/collect_trajectories.py",
+            "args": [
+                "--num-episodes", "10",
+                "--db-path", "project_db",
+                "--seed", "42"
+            ],
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "justMyCode": true
+        },
+        {
+            "name": "Collect Human Preferences (3 prefs, 8-12 frames)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/scripts/human_preference.py",
+            "args": [
+                "--num-preferences", "3",
+                "--min-duration", "8",
+                "--max-duration", "12",
+                "--db-path", "project_db",
+                "--scale", "4",
+                "--fps", "10"
+            ],
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "justMyCode": true
+        },
+        {
             "name": "Workflow 1: Synthetic Prefs",
             "type": "debugpy",
             "request": "launch",

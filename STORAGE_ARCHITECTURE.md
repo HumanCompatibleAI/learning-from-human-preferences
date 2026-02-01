@@ -1,6 +1,6 @@
 # Storage Architecture
 
-**Date:** 2026-01-31  
+**Date:** 2026-01-31
 **Status:** Design Document for Implementation
 
 ## Overview
@@ -62,21 +62,21 @@ CREATE TABLE episodes (
     env_name TEXT NOT NULL,
     agent_version TEXT,
     timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
-    
+
     -- Episode-level metrics (for fast filtering without loading file)
     length INTEGER NOT NULL,
     total_reward REAL,
     is_done BOOLEAN,
     is_truncated BOOLEAN,
-    
+
     -- Precomputed for efficient chunk queries
     cumulative_rewards BLOB,                   -- pickled numpy array of running sums
     info_flags_json TEXT,                      -- JSON of important flags per timestep
-    
+
     -- Observation/action space metadata
     obs_shape TEXT,                            -- e.g., "(84,84,1)" or JSON for dict spaces
     action_space_type TEXT,                    -- e.g., "Discrete", "MultiDiscrete"
-    
+
     metadata_json TEXT                         -- Flexible additional metadata
 );
 
@@ -106,23 +106,23 @@ Stores pairwise human preferences between episode chunks.
 ```sql
 CREATE TABLE preferences (
     pref_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    
+
     -- Chunk 1 reference
     episode1_id INTEGER NOT NULL,
     start1 INTEGER NOT NULL,
     end1 INTEGER NOT NULL,
-    
-    -- Chunk 2 reference  
+
+    -- Chunk 2 reference
     episode2_id INTEGER NOT NULL,
     start2 INTEGER NOT NULL,
     end2 INTEGER NOT NULL,
-    
+
     -- Preference label
     preference REAL NOT NULL,                  -- 0.0 (prefer chunk 2), 0.5 (equal), 1.0 (prefer chunk 1)
-    
+
     timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
     is_synthetic BOOLEAN DEFAULT 0,
-    
+
     FOREIGN KEY (episode1_id) REFERENCES episodes(episode_id),
     FOREIGN KEY (episode2_id) REFERENCES episodes(episode_id)
 );
@@ -146,17 +146,17 @@ CREATE TABLE reward_models (
     model_id INTEGER PRIMARY KEY AUTOINCREMENT,
     version TEXT NOT NULL UNIQUE,
     filepath TEXT NOT NULL,                    -- path to .pkl or .pt file
-    
+
     -- Training metadata
     trained_on_n_prefs INTEGER,
     train_loss REAL,
     val_loss REAL,
     training_date DATETIME DEFAULT CURRENT_TIMESTAMP,
-    
+
     -- Track which preferences were used for training
     min_pref_id INTEGER,
     max_pref_id INTEGER,
-    
+
     architecture_json TEXT,                    -- Model architecture details
     hyperparams_json TEXT,                     -- Training hyperparameters
     notes TEXT
@@ -175,17 +175,17 @@ CREATE TABLE agents (
     agent_id INTEGER PRIMARY KEY AUTOINCREMENT,
     version TEXT NOT NULL UNIQUE,
     filepath TEXT NOT NULL,                    -- path to .pkl or .pt file
-    
+
     reward_model_id INTEGER,                   -- Which reward model was used
     training_episodes INTEGER,
     training_timesteps INTEGER,
     mean_episode_reward REAL,
-    
+
     training_date DATETIME DEFAULT CURRENT_TIMESTAMP,
     algorithm TEXT,                            -- e.g., "PPO", "A2C", "DQN"
     hyperparams_json TEXT,
     notes TEXT,
-    
+
     FOREIGN KEY (reward_model_id) REFERENCES reward_models(model_id)
 );
 
@@ -231,19 +231,19 @@ def query_chunks(min_length=100, min_chunk_reward=5.0):
         FROM episodes
         WHERE length >= ?
     """, (min_length,)).fetchall()
-    
+
     # Step 2: Check chunk-specific criteria (fast - just unpickling)
     valid_chunks = []
     for ep_id, filepath, cumsum_blob, ep_len in episodes:
         cumsum = pickle.loads(cumsum_blob)
-        
+
         for start in range(ep_len - min_length):
             end = start + min_length
             chunk_reward = cumsum[end] - cumsum[start]
-            
+
             if chunk_reward >= min_chunk_reward:
                 valid_chunks.append((ep_id, filepath, start, end))
-    
+
     # Step 3: Load actual frames only when needed
     return valid_chunks
 ```
@@ -255,20 +255,20 @@ class EpisodeChunkDataset(Dataset):
     def __init__(self, db_path, chunk_criteria):
         self.conn = sqlite3.connect(db_path)  # Each worker gets own connection
         self.chunks = query_chunks(**chunk_criteria)
-    
+
     def __getitem__(self, idx):
         ep_id, filepath, start, end = self.chunks[idx]
-        
+
         # Thread-safe file read
         data = np.load(filepath)
-        
+
         # Extract chunk
         obs_chunk = data['observations'][start:end]
         actions_chunk = data['actions'][start:end]
         rewards_chunk = data['rewards'][start:end]
-        
+
         return obs_chunk, actions_chunk, rewards_chunk
-    
+
     def __len__(self):
         return len(self.chunks)
 
@@ -344,7 +344,7 @@ rclone sync project_db/ gdrive:drlhp_backups/
 **Filtering:** Use `env_name` column to filter episodes by environment:
 ```python
 cursor.execute("""
-    SELECT * FROM episodes 
+    SELECT * FROM episodes
     WHERE env_name = ? AND length >= ?
 """, ('Pong', 100))
 ```
@@ -353,7 +353,7 @@ cursor.execute("""
 ```python
 cursor.execute("""
     SELECT * FROM episodes
-    WHERE env_name IN ('Pong', 'Breakout') 
+    WHERE env_name IN ('Pong', 'Breakout')
     AND obs_shape = '(84,84,1)'
     AND length >= ?
 """, (100,))
@@ -422,7 +422,7 @@ class AsyncEpisodeRecorderWrapper(gym.Wrapper):
         self.save_queue = queue.Queue(maxsize=100)
         self.save_thread = threading.Thread(target=self._save_worker, daemon=True)
         self.save_thread.start()
-    
+
     def _save_worker(self):
         """Background thread saves episodes from queue."""
         while True:
@@ -431,12 +431,12 @@ class AsyncEpisodeRecorderWrapper(gym.Wrapper):
                 break
             self.storage.save_episode(**episode_data)
             self.save_queue.task_done()
-    
+
     def _save_episode(self):
         """Queue episode for async save (non-blocking)."""
         episode_data = {...}
         self.save_queue.put(episode_data)
-    
+
     def close(self):
         """Wait for pending saves before closing."""
         self.save_queue.join()  # Wait for queue to empty
@@ -466,5 +466,5 @@ class AsyncEpisodeRecorderWrapper(gym.Wrapper):
 
 ---
 
-**Document Version:** 1.1  
+**Document Version:** 1.1
 **Last Updated:** 2026-01-31
