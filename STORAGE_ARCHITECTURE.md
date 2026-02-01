@@ -1,7 +1,7 @@
 # Storage Architecture
 
-**Date:** 2026-01-31
-**Status:** Design Document for Implementation
+**Date:** 2026-02-01
+**Status:** Implemented
 
 ## Overview
 
@@ -459,12 +459,51 @@ class AsyncEpisodeRecorderWrapper(gym.Wrapper):
 1. ✅ Implement database initialization (`episode_storage.py`)
 2. ✅ Create episode recorder wrapper (`episode_recorder.py`)
 3. ✅ Create trajectory collection script (`collect_trajectories.py`)
-4. Update preference collection to store episode references
-5. Implement chunk query utilities
-6. Create PyTorch Dataset class for training workflows
-7. Add backup/restore utilities
+4. ✅ Implement preferences table and storage methods
+5. ✅ Create human preference collection script (`human_preference.py`)
+6. ✅ Implement chunk extraction with equal-length constraint
+7. 🔲 Create PyTorch Dataset class for training workflows
+8. 🔲 Add backup/restore utilities
+9. 🔲 Implement reward model training workflow
+10. 🔲 Implement agent training workflow
+
+## Implementation Details
+
+### Chunk Extraction (Implemented)
+
+The `extract_random_chunks()` method ensures consistent comparison quality:
+
+```python
+# Key implementation detail: All chunks in a batch have the same length
+chunk_length = np.random.randint(min_chunk_length, max_chunk_length + 1)
+
+# Then extracts multiple chunks of exactly this length from different episodes
+for each chunk needed:
+    - Select random episode
+    - Check if episode is long enough for chunk_length
+    - Select random start position
+    - Extract observations[start:end]
+```
+
+**Important:** Both chunks in a comparison pair will have identical length, ensuring fair side-by-side video comparison in the GUI.
+
+### Type Safety (Implemented)
+
+NumPy integer types (e.g., `np.int64`) are automatically converted to Python native `int` before passing to SQLite to avoid binary serialization issues:
+
+```python
+episode_id = int(np.random.choice(episode_ids))  # Convert to Python int
+```
+
+### GUI Implementation (Implemented)
+
+The preference collection GUI uses OpenCV (`cv2`) for:
+- Real-time video rendering with precise frame timing
+- Efficient image processing and scaling
+- Standard computer vision library integration
+- Cross-platform keyboard input handling
 
 ---
 
-**Document Version:** 1.1
-**Last Updated:** 2026-01-31
+**Document Version:** 2.0
+**Last Updated:** 2026-02-01
