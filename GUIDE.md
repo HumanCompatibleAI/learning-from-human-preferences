@@ -253,7 +253,311 @@ The GUI automatically handles:
 
 ## 3. Training Reward Models
 
-*Coming soon - Train neural networks to predict rewards from preferences*
+After collecting human preferences, the next step is training a neural network to predict which trajectory segments a human would prefer. This learned reward function can then be used to train RL agents.
+
+### Quick Start
+
+```bash
+# Train reward model with default settings
+python scripts/reward_model_training.py --epochs 50
+
+# Customize training parameters
+python scripts/reward_model_training.py \
+    --db-path project_db \
+    --epochs 100 \
+    --batch-size 32 \
+    --lr 1e-4 \
+    --val-split 0.2
+
+# Enable regularization
+python scripts/reward_model_training.py \
+    --epochs 50 \
+    --dropout 0.1 \
+    --batchnorm
+
+# Train on GPU with more workers
+python scripts/reward_model_training.py \
+    --epochs 50 \
+    --device cuda \
+    --num-workers 8
+```
+
+### How It Works
+
+The reward model training follows the approach from Christiano et al. (2017):
+
+1. **Core Architecture** - A CNN processes individual frames to predict per-frame rewards
+2. **Temporal Aggregation** - Frame rewards are summed across trajectory chunks
+3. **Preference Prediction** - Softmax over summed rewards predicts human preference
+4. **Training Objective** - Cross-entropy loss between predicted and actual preferences
+
+**Key Components:**
+
+- **`PreferenceDataset`** (`scripts/reward_model_training.py`) - PyTorch Dataset that loads preference pairs from the database
+- **`RewardPredictor`** (`scripts/reward_model_training.py`) - Wrapper that compares trajectory chunks
+- **`NetCNN`** (`drlhp/reward_predictor_core_network.py`) - CNN that processes frames to produce rewards
+- **`RewardPredictorEnsemble`** (`drlhp/reward_predictor.py`) - Ensemble training infrastructure for advanced use cases
+
+### Network Architecture
+
+The core CNN follows the paper's specification:
+
+```
+Input: (batch_size, T, 84, 84, 4)  # T frames, 84x84 pixels, 4 channels (frame stack)
+
+Per-frame processing:
+  Conv1: 7x7, stride 3, 16 filters → Leaky ReLU → Optional Dropout
+  Conv2: 5x5, stride 2, 16 filters → Leaky ReLU → Optional Dropout  
+  Conv3: 3x3, stride 1, 16 filters → Leaky ReLU → Optional Dropout
+  Conv4: 3x3, stride 1, 16 filters → Leaky ReLU
+  Flatten: 16 × 7 × 7 = 784 units
+  Dense1: 64 units → Leaky ReLU
+  Dense2: 1 unit (scalar reward per frame)
+
+Temporal aggregation:
+  Sum rewards across T frames for each trajectory chunk
+  
+Preference prediction:
+  Softmax([sum_rewards_chunk1, sum_rewards_chunk2]) → (batch_size, 2)
+```
+
+### Command Line Options
+
+```bash
+--db-path PATH           # Database location (default: project_db)
+--epochs N              # Number of training epochs (default: 50)
+--batch-size N          # Batch size (default: 32)
+--lr FLOAT              # Learning rate (default: 1e-4)
+--val-split FLOAT       # Validation split fraction (default: 0.2)
+--dropout FLOAT         # Dropout probability (default: 0.0)
+--batchnorm             # Enable batch normalization (default: False)
+--device DEVICE         # 'cpu' or 'cuda' (default: auto-detect)
+--log-dir PATH          # TensorBoard log directory (default: drlhp_logs/reward_model)
+--num-workers N         # DataLoader workers (default: 4)
+--seed N                # Random seed (default: 42)
+--model-version NAME    # Model version name (default: auto-generated v001, v002, etc.)
+```
+
+### Training Process
+
+The training script performs the following:
+
+1. **Load Preferences** - Queries all preferences from the database
+2. **Train/Val Split** - Randomly splits preferences (default 80/20)
+3. **Create Datasets** - Builds PyTorch datasets that load chunks on-demand
+4. **Initialize Model** - Creates CNN and optimizer
+5. **Training Loop** - Trains for specified epochs with periodic validation
+6. **Model Saving** - Saves trained model to database with metadata
+
+### Monitoring Training
+
+The script logs metrics to TensorBoard:
+
+```bash
+# Start TensorBoard (while training is running or after)
+tensorboard --logdir=drlhp_logs/reward_model
+
+# View in browser at http://localhost:6006
+```
+
+**Logged Metrics:**
+
+- `train/loss_step` - Training loss per batch
+- `train/accuracy_step` - Training accuracy per batch  
+- `train/loss_epoch` - Average training loss per epoch
+- `train/accuracy_epoch` - Average training accuracy per epoch
+- `val/loss` - Validation loss per epoch
+- `val/accuracy` - Validation accuracy per epoch
+
+**Accuracy** measures whether the model correctly predicts which trajectory chunk the human preferred. Target accuracy depends on:
+- Quality of preference labels (consistent human judgments)
+- Difficulty of the task (some comparisons are genuinely ambiguous)
+- Amount of training data
+
+Typical accuracy: 60-85% is reasonable, 50% means random guessing, >90% may indicate overfitting.
+
+### Model Storage
+
+Trained models are saved to the database according to the storage architecture:
+
+**Database Table:** `reward_models`
+```sql
+- model_id: Unique identifier (auto-incremented)
+- version: Human-readable version (e.g., "v001", "v002")  
+- filepath: Path to saved PyTorch checkpoint
+- trained_on_n_prefs: Number of preferences used
+- train_loss: Final training loss
+- val_loss: Final validation loss
+- training_date: ISO timestamp
+- min_pref_id: Minimum preference ID in training set
+- max_pref_id: Maximum preference ID in training set
+- architecture_json: Network architecture details
+- hyperparams_json: Training hyperparameters
+- notes: Optional notes field
+```
+
+**Checkpoint Files:** Saved to `project_db/reward_models/`
+```
+project_db/reward_models/
+├── reward_model_v001.pt
+├── reward_model_v002.pt
+└── ...
+```
+
+Each checkpoint contains:
+- Model state dict (network weights)
+- Hyperparameters used for training
+- Observation shape
+
+### Using Trained Models
+
+```python
+from drlhp.episode_storage import EpisodeStorage
+import torch
+import sqlite3
+
+# Connect to database
+storage = EpisodeStorage(db_root="project_db")
+conn = sqlite3.connect(storage.db_path)
+cursor = conn.cursor()
+
+# Query latest model
+cursor.execute("""
+    SELECT model_id, version, filepath, architecture_json
+    FROM reward_models
+    ORDER BY training_date DESC
+    LIMIT 1
+""")
+model_id, version, filepath, arch_json = cursor.fetchone()
+conn.close()
+
+print(f"Loading model {version} (ID: {model_id})")
+
+# Load checkpoint
+checkpoint = torch.load(storage.db_root / filepath)
+model_state = checkpoint['model_state_dict']
+obs_shape = checkpoint['obs_shape']
+hyperparams = checkpoint['hyperparams']
+
+# Reconstruct model
+from drlhp.reward_predictor_core_network import NetCNN
+
+core_network = NetCNN(
+    batchnorm=hyperparams['batchnorm'],
+    dropout=hyperparams['dropout']
+)
+model = RewardPredictor(core_network, obs_shape)
+model.load_state_dict(model_state)
+model.eval()
+
+# Use model to predict rewards for new observations
+import numpy as np
+
+# observations shape: (num_frames, height, width, channels)
+observations = np.random.rand(10, 84, 84, 4).astype(np.float32)
+obs_tensor = torch.from_numpy(observations)
+
+with torch.no_grad():
+    # Get per-frame rewards
+    rewards = core_network(obs_tensor)
+    print(f"Predicted rewards: {rewards}")
+```
+
+### Ensemble Training (Advanced)
+
+For more robust reward predictions, you can train an ensemble:
+
+```python
+from drlhp.reward_predictor import RewardPredictorEnsemble
+from drlhp.reward_predictor_core_network import NetCNN
+import logging
+
+# Setup logger
+logger = logging.getLogger('reward_training')
+
+# Create ensemble with 3 members
+ensemble = RewardPredictorEnsemble(
+    core_network_cls=NetCNN,
+    obs_shape=(84, 84, 4),
+    logger=logger,
+    lr=1e-4,
+    batchnorm=False,
+    dropout=0.0,
+    n_preds=3,  # Number of ensemble members
+    log_dir='drlhp_logs/ensemble',
+    device='cuda'
+)
+
+# Initialize networks
+ensemble.init_network()
+
+# Train ensemble (requires PreferenceDatabase format)
+# See drlhp/reward_predictor.py for details
+ensemble.train(prefs_train, prefs_val, val_interval=100)
+
+# Use ensemble for predictions (automatically averages across members)
+observations = np.random.rand(10, 84, 84, 4).astype(np.float32)
+rewards = ensemble.reward(observations)  # Returns normalized rewards
+```
+
+### Tips for Effective Training
+
+1. **Collect Sufficient Preferences**
+   - Minimum: ~100 preferences for simple tasks
+   - Recommended: 500-2000+ for complex tasks
+   - More diverse preferences → better generalization
+
+2. **Monitor Validation Loss**
+   - If val_loss >> train_loss → overfitting
+   - Consider: dropout, less epochs, more data
+   - If both losses are high → underfitting
+   - Consider: more epochs, larger network, lower dropout
+
+3. **Check Accuracy**
+   - >50% means learning something useful
+   - 60-85% is typical and healthy
+   - <55% may indicate noisy labels or insufficient data
+   - >95% may indicate overfitting
+
+4. **Regularization**
+   - Start without dropout/batchnorm
+   - Add if you see overfitting
+   - Typical dropout: 0.1-0.3
+
+5. **Learning Rate**
+   - Default 1e-4 works well
+   - If loss plateaus early, try 1e-3
+   - If training is unstable, try 1e-5
+
+6. **Hardware**
+   - CPU: Fine for small datasets (<1000 prefs)
+   - GPU: Recommended for >1000 prefs or faster iteration
+   - Use `--device cuda` and increase `--num-workers`
+
+### Troubleshooting
+
+**"No preferences found in database"**
+- Run `python scripts/human_preference.py` first to collect preferences
+
+**"Out of memory" errors**
+- Reduce `--batch-size` (try 16 or 8)
+- Reduce `--num-workers`
+- Use CPU if GPU memory is limited
+
+**Low accuracy (<55%)**
+- Collect more preferences
+- Check preference quality (are choices consistent?)
+- Try training longer (`--epochs 100`)
+
+**Training too slow**
+- Use GPU (`--device cuda`)
+- Increase `--num-workers` (up to CPU cores)
+- Increase `--batch-size` if memory allows
+
+**Model not improving after many epochs**
+- May have reached performance ceiling
+- Collect more diverse preferences
+- Try different architectures (modify `NetCNN`)
 
 ---
 
