@@ -128,13 +128,13 @@ Once you have collected episodes, the next step is gathering human preferences b
 
 ```bash
 # Collect 10 preferences with chunks of 5-10 timesteps
-python scripts/human_preference.py --num-preferences 10 --min-duration 5 --max-duration 10
+python scripts/collect_preferences.py --num-preferences 10 --min-duration 5 --max-duration 10
 
 # Use custom database location
-python scripts/human_preference.py --db-path my_custom_db --min-duration 5
+python scripts/collect_preferences.py --db-path my_custom_db --min-duration 5
 
 # Filter by environment and adjust display settings
-python scripts/human_preference.py --env-name TestEnv --scale 6 --fps 15
+python scripts/collect_preferences.py --env-name TestEnv --scale 6 --fps 15
 ```
 
 ### How It Works
@@ -259,10 +259,10 @@ After collecting human preferences, the next step is training a neural network t
 
 ```bash
 # Train reward model with default settings
-python scripts/reward_model_training.py --epochs 50
+python scripts/train_reward_model.py --epochs 50
 
 # Customize training parameters
-python scripts/reward_model_training.py \
+python scripts/train_reward_model.py \
     --db-path project_db \
     --epochs 100 \
     --batch-size 32 \
@@ -270,13 +270,13 @@ python scripts/reward_model_training.py \
     --val-split 0.2
 
 # Enable regularization
-python scripts/reward_model_training.py \
+python scripts/train_reward_model.py \
     --epochs 50 \
     --dropout 0.1 \
     --batchnorm
 
 # Train on GPU with more workers
-python scripts/reward_model_training.py \
+python scripts/train_reward_model.py \
     --epochs 50 \
     --device cuda \
     --num-workers 8
@@ -293,8 +293,8 @@ The reward model training follows the approach from Christiano et al. (2017):
 
 **Key Components:**
 
-- **`PreferenceDataset`** (`scripts/reward_model_training.py`) - PyTorch Dataset that loads preference pairs from the database
-- **`RewardPredictor`** (`scripts/reward_model_training.py`) - Wrapper that compares trajectory chunks
+- **`PreferenceDataset`** (`scripts/train_reward_model.py`) - PyTorch Dataset that loads preference pairs from the database
+- **`RewardPredictor`** (`scripts/train_reward_model.py`) - Wrapper that compares trajectory chunks
 - **`NetCNN`** (`drlhp/reward_predictor_core_network.py`) - CNN that processes frames to produce rewards
 - **`RewardPredictorEnsemble`** (`drlhp/reward_predictor.py`) - Ensemble training infrastructure for advanced use cases
 
@@ -537,7 +537,7 @@ rewards = ensemble.reward(observations)  # Returns normalized rewards
 ### Troubleshooting
 
 **"No preferences found in database"**
-- Run `python scripts/human_preference.py` first to collect preferences
+- Run `python scripts/collect_preferences.py` first to collect preferences
 
 **"Out of memory" errors**
 - Reduce `--batch-size` (try 16 or 8)

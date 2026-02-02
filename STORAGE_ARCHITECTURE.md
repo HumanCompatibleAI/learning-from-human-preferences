@@ -460,7 +460,7 @@ class AsyncEpisodeRecorderWrapper(gym.Wrapper):
 2. ✅ Create episode recorder wrapper (`episode_recorder.py`)
 3. ✅ Create trajectory collection script (`collect_trajectories.py`)
 4. ✅ Implement preferences table and storage methods
-5. ✅ Create human preference collection script (`human_preference.py`)
+5. ✅ Create human preference collection script (`collect_preferences.py`)
 6. ✅ Implement chunk extraction with equal-length constraint
 7. 🔲 Create PyTorch Dataset class for training workflows
 8. 🔲 Add backup/restore utilities
