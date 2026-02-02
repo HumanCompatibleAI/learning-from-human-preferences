@@ -18,6 +18,49 @@ import cv2
 from drlhp.episode_storage import EpisodeStorage
 
 
+def get_automatic_preference(storage, episode1_id, start1, end1, episode2_id, start2, end2):
+    """
+    Automatically determine preference based on cumulative rewards.
+    
+    Args:
+        storage: EpisodeStorage instance
+        episode1_id: ID of first episode
+        start1: Start index of first chunk
+        end1: End index of first chunk
+        episode2_id: ID of second episode
+        start2: Start index of second chunk
+        end2: End index of second chunk
+        
+    Returns:
+        dict with 'preference' (1.0/0.0/0.5), 'reward1', 'reward2'
+    """
+    # Load cumulative rewards for both episodes
+    ep1_data = storage.load_episode_data(episode1_id)
+    ep2_data = storage.load_episode_data(episode2_id)
+    
+    cum_rewards1 = ep1_data['cumulative_rewards']
+    cum_rewards2 = ep2_data['cumulative_rewards']
+    
+    # Calculate reward delta for each chunk
+    # Delta = cumulative_reward[end] - cumulative_reward[start]
+    reward_delta1 = cum_rewards1[end1] - cum_rewards1[start1]
+    reward_delta2 = cum_rewards2[end2] - cum_rewards2[start2]
+    
+    # Determine preference
+    if reward_delta1 > reward_delta2:
+        preference = 1.0  # Prefer chunk 1 (left)
+    elif reward_delta2 > reward_delta1:
+        preference = 0.0  # Prefer chunk 2 (right)
+    else:
+        preference = 0.5  # Equal
+    
+    return {
+        'preference': preference,
+        'reward1': reward_delta1,
+        'reward2': reward_delta2
+    }
+
+
 class PreferenceGUI:
     """GUI for displaying episode chunks and collecting preferences using OpenCV."""
     
@@ -233,7 +276,8 @@ def collect_preferences(
     db_path: str = "project_db",
     env_name: str = None,
     scale: int = 4,
-    fps: int = 10
+    fps: int = 10,
+    auto: bool = False
 ):
     """
     Collect human preferences between episode chunks.
@@ -246,6 +290,7 @@ def collect_preferences(
         env_name: Environment name filter (None = all environments)
         scale: Scale factor for frame display
         fps: Frames per second for video playback
+        auto: If True, automatically generate preferences based on cumulative rewards
     """
     print(f"Initializing episode storage at: {db_path}")
     storage = EpisodeStorage(db_root=db_path)
@@ -265,16 +310,20 @@ def collect_preferences(
         print("ERROR: No episodes found in database. Please collect episodes first.")
         return
     
-    input("Press Enter to start collecting preferences...")
-    
-    # Initialize GUI
-    gui = PreferenceGUI(scale=scale, fps=fps)
+    if auto:
+        print("Running in AUTOMATIC mode - preferences will be based on cumulative rewards")
+        input("Press Enter to start generating preferences...")
+        gui = None
+    else:
+        input("Press Enter to start collecting preferences...")
+        # Initialize GUI
+        gui = PreferenceGUI(scale=scale, fps=fps)
     
     collected = 0
     skipped = 0
     
     try:
-        while collected < num_preferences and gui.running:
+        while collected < num_preferences and (auto or gui.running):
             try:
                 # Extract two random chunks
                 chunks = storage.extract_random_chunks(
@@ -311,9 +360,19 @@ def collect_preferences(
                     'length': len2
                 }
                 
-                # Show GUI and get preference
-                print(f"\nShowing comparison {collected + 1}/{num_preferences}...")
-                preference = gui.show_comparison(chunk1_obs, chunk2_obs, chunk1_info, chunk2_info)
+                # Get preference (either from GUI or automatic)
+                if auto:
+                    print(f"\nGenerating automatic preference {collected + 1}/{num_preferences}...")
+                    preference = get_automatic_preference(
+                        storage, chunk1_id, chunk1_start, chunk1_end,
+                        chunk2_id, chunk2_start, chunk2_end
+                    )
+                    print(f"  Chunk 1 (Ep {chunk1_id}, {chunk1_start}-{chunk1_end}): reward delta = {preference['reward1']:.4f}")
+                    print(f"  Chunk 2 (Ep {chunk2_id}, {chunk2_start}-{chunk2_end}): reward delta = {preference['reward2']:.4f}")
+                    preference = preference['preference']
+                else:
+                    print(f"\nShowing comparison {collected + 1}/{num_preferences}...")
+                    preference = gui.show_comparison(chunk1_obs, chunk2_obs, chunk1_info, chunk2_info)
                 
                 if preference is not None:
                     # Save preference to database
@@ -325,7 +384,7 @@ def collect_preferences(
                         start2=chunk2_start,
                         end2=chunk2_end,
                         preference=preference,
-                        is_synthetic=False
+                        is_synthetic=auto
                     )
                     
                     if preference == 1.0:
@@ -348,7 +407,8 @@ def collect_preferences(
                 break
         
     finally:
-        gui.close()
+        if gui:
+            gui.close()
     
     # Final statistics
     print("\n" + "=" * 70)
@@ -414,6 +474,11 @@ def main():
         default=10,
         help="Frames per second for video playback (default: 10)"
     )
+    parser.add_argument(
+        "--auto",
+        action="store_true",
+        help="Automatically generate preferences based on cumulative rewards instead of GUI"
+    )
     
     args = parser.parse_args()
     
@@ -424,7 +489,8 @@ def main():
         db_path=args.db_path,
         env_name=args.env_name,
         scale=args.scale,
-        fps=args.fps
+        fps=args.fps,
+        auto=args.auto
     )
 
 

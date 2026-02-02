@@ -127,8 +127,11 @@ Once you have collected episodes, the next step is gathering human preferences b
 ### Quick Start
 
 ```bash
-# Collect 10 preferences with chunks of 5-10 timesteps
+# Collect 10 preferences with chunks of 5-10 timesteps (interactive GUI)
 python scripts/collect_preferences.py --num-preferences 10 --min-duration 5 --max-duration 10
+
+# Automatically generate 100 preferences based on cumulative rewards
+python scripts/collect_preferences.py --num-preferences 100 --min-duration 5 --auto
 
 # Use custom database location
 python scripts/collect_preferences.py --db-path my_custom_db --min-duration 5
@@ -139,6 +142,9 @@ python scripts/collect_preferences.py --env-name TestEnv --scale 6 --fps 15
 
 ### How It Works
 
+The script supports two modes of operation:
+
+#### Interactive Mode (Default)
 The preference collection GUI:
 1. Randomly extracts two chunks from stored episodes
 2. Displays them side-by-side as looping videos
@@ -151,6 +157,20 @@ The preference collection GUI:
 - `↓` (Down arrow) - Both are equal quality
 - `↑` (Up arrow) - Skip this comparison
 - `ESC` - Quit preference collection
+
+#### Automatic Mode (`--auto`)
+For generating synthetic preferences based on true rewards:
+1. Randomly extracts two chunks from stored episodes
+2. Calculates cumulative reward for each chunk (reward at chunk end minus reward at chunk start)
+3. Automatically prefers the chunk with higher reward accumulation
+4. If rewards are exactly equal, marks preference as "equal"
+5. Saves preferences marked as synthetic to the database
+
+This mode is useful for:
+- Quickly generating large training datasets
+- Creating ground-truth baselines for comparison
+- Testing reward model training pipelines
+- Bootstrapping training before collecting human preferences
 
 ### GUI Features
 
@@ -171,6 +191,7 @@ The OpenCV-based GUI provides:
 --env-name NAME        # Filter episodes by environment (default: all)
 --scale N              # Scale factor for frame display (default: 4)
 --fps N                # Playback speed in frames/second (default: 10)
+--auto                 # Automatically generate preferences from rewards (no GUI)
 ```
 
 ### Chunk Extraction Rules
@@ -188,12 +209,13 @@ Preferences are stored in the `preferences` table with:
 - References to both episode chunks (episode_id + start/end indices)
 - Preference value (0.0 = prefer right, 0.5 = equal, 1.0 = prefer left)
 - Timestamp of comparison
-- Flag for synthetic vs. human preferences
+- Flag for synthetic vs. human preferences (`is_synthetic=True` for automatic mode, `False` for interactive)
 
 This design allows:
 - Traceability back to original episodes
 - No data duplication (references only)
 - Easy retrieval for training reward models
+- Distinction between human judgments and synthetic labels
 
 ### Using in Your Own Code
 
@@ -243,11 +265,18 @@ The GUI automatically handles:
 
 ### Tips for Effective Preference Collection
 
+#### Interactive Mode
 1. **Choose appropriate chunk lengths** - Too short and it's hard to judge, too long and it's tedious
 2. **Collect diverse comparisons** - Use `--env-name` to focus on specific environments if needed
 3. **Take breaks** - Preference labeling can be mentally taxing
 4. **Skip unclear cases** - Use the skip button when sequences are incomparable
 5. **Adjust playback speed** - Use `--fps` to slow down or speed up based on your task
+
+#### Automatic Mode
+1. **Quality depends on environment rewards** - Only use when environment rewards reflect the desired behavior
+2. **Fast dataset generation** - Can quickly generate thousands of synthetic preferences for initial training
+3. **Combine with human data** - Use synthetic preferences for pre-training, then fine-tune with human labels
+4. **Monitor distributions** - Check that automatic preferences aren't too imbalanced (e.g., all prefer one side)
 
 ---
 
