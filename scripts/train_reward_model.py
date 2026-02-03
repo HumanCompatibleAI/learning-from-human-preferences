@@ -586,6 +586,9 @@ def main():
     print()
     
     best_val_loss = float('inf')
+    best_model_state = None
+    best_train_loss = None
+    best_epoch = 0
     global_step = 0
     
     for epoch in range(1, args.epochs + 1):
@@ -604,9 +607,12 @@ def main():
         print(f"  Train Loss: {train_loss:.4f} | Train Acc: {train_acc:.4f}")
         print(f"  Val Loss:   {val_loss:.4f} | Val Acc:   {val_acc:.4f}")
         
-        # Track best model
+        # Save best model
         if val_loss < best_val_loss:
             best_val_loss = val_loss
+            best_train_loss = train_loss
+            best_epoch = epoch
+            best_model_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
             print(f"  *** New best validation loss! ***")
         
         print()
@@ -616,13 +622,20 @@ def main():
     print("=" * 70)
     print()
     
-    # Save model to database
+    # Restore best model
+    if best_model_state is not None:
+        print(f"Restoring best model from epoch {best_epoch}")
+        model.load_state_dict(best_model_state)
+        print(f"  Best Val Loss: {best_val_loss:.4f}")
+        print()
+    
+    # Save best model to database
     print("Saving model to database...")
     model_id, version = save_model_to_db(
         storage=storage,
         model=model,
-        train_loss=train_loss,
-        val_loss=val_loss,
+        train_loss=best_train_loss,
+        val_loss=best_val_loss,
         num_prefs=num_prefs,
         min_pref_id=min_pref_id,
         max_pref_id=max_pref_id,
@@ -633,8 +646,9 @@ def main():
     print(f"Model saved:")
     print(f"  Model ID: {model_id}")
     print(f"  Version: {version}")
-    print(f"  Train Loss: {train_loss:.4f}")
-    print(f"  Val Loss: {val_loss:.4f}")
+    print(f"  Best Epoch: {best_epoch}")
+    print(f"  Train Loss: {best_train_loss:.4f}")
+    print(f"  Val Loss: {best_val_loss:.4f}")
     print()
     
     # Close tensorboard writers
