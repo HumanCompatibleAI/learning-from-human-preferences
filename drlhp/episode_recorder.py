@@ -74,8 +74,8 @@ class EpisodeRecorderWrapper(gym.Wrapper):
         # Reset environment
         obs, info = self.env.reset(seed=seed, options=options)
         
-        # Store initial observation
-        self.observations_buffer.append(obs)
+        # Don't store initial observation - we only store observations from steps
+        # This keeps observations, actions, and rewards aligned at the same length
         
         return obs, info
     

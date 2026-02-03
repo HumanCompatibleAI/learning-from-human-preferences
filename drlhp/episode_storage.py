@@ -225,7 +225,7 @@ class EpisodeStorage:
         # Get episode metadata
         cursor.execute("""
             SELECT filepath, env_name, agent_version, length, total_reward,
-                   is_done, is_truncated, obs_shape, action_space_type
+                   is_done, is_truncated, obs_shape, action_space_type, cumulative_rewards
             FROM episodes WHERE episode_id = ?
         """, (episode_id,))
 
@@ -236,7 +236,7 @@ class EpisodeStorage:
             raise ValueError(f"Episode {episode_id} not found")
 
         filepath, env_name, agent_version, length, total_reward, \
-            is_done, is_truncated, obs_shape, action_space_type = result
+            is_done, is_truncated, obs_shape, action_space_type, cumulative_rewards_blob = result
 
         # Load episode data
         full_path = self.db_root / filepath
@@ -249,6 +249,9 @@ class EpisodeStorage:
         else:
             observations = data['observations']
 
+        # Unpickle cumulative rewards
+        cumulative_rewards = pickle.loads(cumulative_rewards_blob)
+
         return {
             'episode_id': episode_id,
             'observations': observations,
@@ -257,6 +260,7 @@ class EpisodeStorage:
             'terminals': data['terminals'],
             'truncations': data['truncations'],
             'infos': pickle.loads(data['infos'].item()),
+            'cumulative_rewards': cumulative_rewards,
             'env_name': env_name,
             'agent_version': agent_version,
             'length': length,
@@ -409,7 +413,7 @@ class EpisodeStorage:
         chunks = []
         max_attempts = num_chunks * 10
         attempts = 0
-        
+
         # Pick a single chunk length for all chunks in this batch
         chunk_length = np.random.randint(min_chunk_length, max_chunk_length + 1)
 
@@ -438,7 +442,7 @@ class EpisodeStorage:
             if episode_length < chunk_length:
                 continue
 
-            max_start = episode_length - chunk_length
+            max_start = episode_length - chunk_length - 1 # 0-based indexing
             start = np.random.randint(0, max_start + 1)
             end = start + chunk_length  # end is exclusive
 
