@@ -290,35 +290,7 @@ def save_model_to_db(storage, model, train_loss, val_loss, num_prefs,
     models_dir = storage.db_root / "reward_models"
     models_dir.mkdir(exist_ok=True)
     
-    # Generate version if not provided
-    if version is None:
-        conn = sqlite3.connect(storage.db_path)
-        cursor = conn.cursor()
-        cursor.execute("SELECT MAX(model_id) FROM reward_models")
-        result = cursor.fetchone()[0]
-        next_id = (result + 1) if result is not None else 1
-        conn.close()
-        version = f"v{next_id:03d}"
-    
-    # Create filepath
-    filepath = f"reward_models/reward_model_{version}.pt"
-    full_path = storage.db_root / filepath
-    
-    # Save model state dict
-    torch.save({
-        'model_state_dict': model.state_dict(),
-        'hyperparams': hyperparams,
-        'obs_shape': model.obs_shape
-    }, full_path)
-    
-    # Prepare architecture info
-    architecture_info = {
-        'type': 'RewardPredictor',
-        'core_network': 'NetCNN',
-        'obs_shape': list(model.obs_shape)
-    }
-    
-    # Insert into database
+    # Connect to database and create table if needed
     conn = sqlite3.connect(storage.db_path)
     cursor = conn.cursor()
     
@@ -342,6 +314,32 @@ def save_model_to_db(storage, model, train_loss, val_loss, num_prefs,
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_version ON reward_models(version)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_training_date ON reward_models(training_date)")
     
+    # Generate version if not provided
+    if version is None:
+        cursor.execute("SELECT MAX(model_id) FROM reward_models")
+        result = cursor.fetchone()[0]
+        next_id = (result + 1) if result is not None else 1
+        version = f"v{next_id:03d}"
+    
+    # Create filepath
+    filepath = f"reward_models/reward_model_{version}.pt"
+    full_path = storage.db_root / filepath
+    
+    # Save model state dict
+    torch.save({
+        'model_state_dict': model.state_dict(),
+        'hyperparams': hyperparams,
+        'obs_shape': model.obs_shape
+    }, full_path)
+    
+    # Prepare architecture info
+    architecture_info = {
+        'type': 'RewardPredictor',
+        'core_network': 'NetCNN',
+        'obs_shape': list(model.obs_shape)
+    }
+    
+    # Insert into database
     cursor.execute("""
         INSERT INTO reward_models (
             version, filepath, trained_on_n_prefs, train_loss, val_loss,
