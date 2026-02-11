@@ -434,6 +434,11 @@ def main():
         default=None,
         help="Model version name (default: auto-generated)"
     )
+    parser.add_argument(
+        "--exclude-equal-prefs",
+        action="store_true",
+        help="Exclude preferences that are equal (0.5) - only use clear preferences (0.0 or 1.0)"
+    )
     
     args = parser.parse_args()
     
@@ -465,13 +470,30 @@ def main():
         print("Please collect preferences first using scripts/human_preference.py")
         return
     
-    # Load all preference IDs
+    # Load all preference IDs (with optional filtering)
     import sqlite3
     conn = sqlite3.connect(storage.db_path)
     cursor = conn.cursor()
-    cursor.execute("SELECT pref_id FROM preferences ORDER BY pref_id")
+    
+    if args.exclude_equal_prefs:
+        # Only load preferences that are 0.0 or 1.0 (exclude 0.5)
+        cursor.execute("""
+            SELECT pref_id FROM preferences 
+            WHERE preference IN (0.0, 1.0)
+            ORDER BY pref_id
+        """)
+        print("Filtering: Excluding equal preferences (0.5)")
+    else:
+        cursor.execute("SELECT pref_id FROM preferences ORDER BY pref_id")
+    
     all_pref_ids = [row[0] for row in cursor.fetchall()]
     conn.close()
+    
+    if len(all_pref_ids) == 0:
+        print("ERROR: No preferences found after filtering!")
+        if args.exclude_equal_prefs:
+            print("Try without --exclude-equal-prefs flag")
+        return
     
     min_pref_id = min(all_pref_ids)
     max_pref_id = max(all_pref_ids)
@@ -487,6 +509,9 @@ def main():
     val_pref_ids = all_pref_ids[num_train:]
     
     print(f"Data split:")
+    if args.exclude_equal_prefs:
+        print(f"  Filtered preferences (0.0 or 1.0 only): {num_prefs}")
+        print(f"  Excluded equal preferences (0.5): {pref_stats['total_prefs'] - num_prefs}")
     print(f"  Training preferences: {num_train}")
     print(f"  Validation preferences: {num_val}")
     print()
@@ -569,6 +594,7 @@ def main():
         'val_split': args.val_split,
         'seed': args.seed,
         'device': args.device,
+        'exclude_equal_prefs': args.exclude_equal_prefs,
         'num_train_prefs': num_train,
         'num_val_prefs': num_val
     }
